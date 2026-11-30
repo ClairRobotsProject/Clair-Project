@@ -175,7 +175,7 @@ and an arm Driver on the same core classes. It is not started.
 
 ## License
 
-Copyright 2026 The Clair Project (AbstractRobot) Authors. Licensed under the
+Copyright 2026 Technion Research and Development Foundation Ltd. Licensed under the
 [Apache License, Version 2.0](LICENSE); see [NOTICE](NOTICE). Redistributions must include a
 copy of the license, keep copyright and attribution notices (including the contents of NOTICE),
 and mark files you changed.

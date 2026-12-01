@@ -6,3 +6,11 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 logs/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+.env
+secrets.txt
+*.db3
+*.mcap

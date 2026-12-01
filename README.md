@@ -201,6 +201,11 @@ commit message to name a GitHub issue and an easyBacklog story ID, for example
 pushes also run the unit tests. CI applies the same message rule to every commit pushed to a work branch or opened in a PR
 into `develop`. Run everything by hand with `pre-commit run --all-files`.
 
+The full workflow rules are in [AGENTS.md](AGENTS.md). It is written for the team and is
+also loaded automatically by AI coding agents (Codex, Copilot, Cursor); `CLAUDE.md` is a
+one-line pointer that makes Claude Code load the same file. Both are project files, not
+personal workspace settings.
+
 ## Next
 
 The POC (pick and place with a simulated UR arm) adds manipulation Actions, Skills

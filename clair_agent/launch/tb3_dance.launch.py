@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """TurtleBot3 dance in Gazebo, using the official TurtleBot3 simulation.
 
 Equivalent to the ROBOTIS e-Manual command

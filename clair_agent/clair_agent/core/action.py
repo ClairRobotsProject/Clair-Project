@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Action: what a Policy asks the robot to do, free of transport details."""
 
 from abc import ABC

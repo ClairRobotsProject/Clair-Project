@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the commit-message rule enforced by the commit-msg hook and CI."""
 
 import importlib.util

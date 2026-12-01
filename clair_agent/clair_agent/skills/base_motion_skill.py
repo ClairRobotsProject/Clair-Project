@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Skill that executes base-motion Actions on a differential-drive Driver."""
 
 import threading

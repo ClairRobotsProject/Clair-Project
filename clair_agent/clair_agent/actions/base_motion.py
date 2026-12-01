@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Base-motion actions for a mobile robot. Units: metres, radians, seconds."""
 
 from dataclasses import dataclass

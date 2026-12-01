@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 # Build the workspace and run the TurtleBot3 dance MVP.
 #
 #   scripts/run_mvp.sh                 Gazebo Fortress stand-in (default)

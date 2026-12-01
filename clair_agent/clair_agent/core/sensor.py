@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Sensor: acquires data and exposes it as an Observation."""
 
 from abc import ABC, abstractmethod

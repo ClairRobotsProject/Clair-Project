@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Design verification: keep the layers of the architecture apart.
 
 Rules (from docs/robot-agent-architecture.md):

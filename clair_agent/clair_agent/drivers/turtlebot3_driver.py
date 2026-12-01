@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """TurtleBot3 adapter: the only place that knows about ``cmd_vel``."""
 
 from geometry_msgs.msg import Twist, TwistStamped

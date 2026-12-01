@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Agent: coordinates sensing, policy evaluation, and skill execution."""
 
 import logging

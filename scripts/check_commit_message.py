@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Require every commit message to name a GitHub issue and an easyBacklog story.
 
     check_commit_message.py <message-file>     commit-msg hook (pre-commit passes the file)

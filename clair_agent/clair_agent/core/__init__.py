@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Robot-agnostic core of the architecture. Nothing here imports ROS."""
 
 from .action import Action

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 # Install what the TurtleBot3 dance MVP needs on ROS 2 Humble.
 #
 #   scripts/install_dependencies.sh                   Gazebo Fortress (default)

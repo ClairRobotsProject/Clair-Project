@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Skill: knows *how* to execute an Action through one or more Drivers."""
 
 import threading

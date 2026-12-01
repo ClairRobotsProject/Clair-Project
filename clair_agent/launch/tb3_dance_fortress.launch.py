@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """TurtleBot3-sized robot dancing in Gazebo Fortress (Ignition Gazebo 6).
 
 Uses the stand-in model in worlds/dance_floor.sdf, so it runs without the

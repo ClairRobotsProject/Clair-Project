@@ -1,3 +1,6 @@
+# Copyright 2026 Technion Research and Development Foundation Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Scripted dance: a fixed sequence of base-motion Actions."""
 
 from typing import Iterable, List, Optional

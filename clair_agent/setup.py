@@ -19,7 +19,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Clair Robots Project',
-    maintainer_email='clairrobots@gmail.com',
+    maintainer_email='clairrobotsproject@gmail.com',
     description='Modular robot agent architecture with a TurtleBot3 dance MVP.',
     license='Apache-2.0',
     tests_require=['pytest'],

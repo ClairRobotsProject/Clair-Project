@@ -1,3 +1,10 @@
+# Clair-Project
+
+A modular robot-control architecture that separates decision-making (**Policy**),
+executable behavior (**Skill**), robot adapters (**Driver**) and sensing (**Sensor**),
+coordinated by an **Agent**. The design is in
+[docs/robot-agent-architecture.md](docs/robot-agent-architecture.md).
+
 This repository currently holds the **MVP: a TurtleBot3 performs a dance in Gazebo**
 through the architecture, on ROS 2 Humble.
 
@@ -63,11 +70,6 @@ newest run is always `logs/latest.log`. To follow it live, run
 3. a private workspace in `~/.cache/clair_agent_ws`.
 
 ### The same thing by hand
-
-These are the commands from the ROBOTIS e-Manual
-([PC setup](https://emanual.robotis.com/docs/en/platform/turtlebot3/quick-start/),
-[simulation](https://emanual.robotis.com/docs/en/platform/turtlebot3/simulation/)),
-plus the dance Agent.
 
 ```bash
 # Once: build (from the repository root; build/, install/ and log/ are created

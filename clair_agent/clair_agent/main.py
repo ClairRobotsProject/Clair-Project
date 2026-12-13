@@ -21,7 +21,7 @@ from typing import Callable, Dict, Tuple
 from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
 
-from clair_agent.core import Agent, Clock, Policy, Robot
+from clair_agent.core import Agent, Policy, Robot
 from clair_agent.policies import ScriptedDancePolicy
 from clair_agent.robots import turtlebot3
 from clair_agent.ros.node import run
@@ -42,21 +42,23 @@ POLICIES: Dict[str, Callable[[Node], Policy]] = {
     'dance': dance,
 }
 
-# Robot name -> function(node, clock) that builds the Robot: its Skills and Sensors.
-ROBOTS: Dict[str, Callable[[Node, Clock], Robot]] = {
+# Robot name -> function(node) that builds the Robot: its Skills and Sensors.
+ROBOTS: Dict[str, Callable[[Node], Robot]] = {
     'turtlebot3': turtlebot3.build,
 }
 
 
-def build_agent(node: Node, clock: Clock) -> Tuple[Agent, Robot]:
+def build_agent(node: Node) -> Tuple[Agent, Robot]:
     """Build the Agent named by the ``robot`` and ``policy`` parameters."""
     robot_name = node.declare_parameter('robot', 'turtlebot3').value
     policy_name = node.declare_parameter('policy', 'dance').value
-    robot = _pick(ROBOTS, 'robot', robot_name)(node, clock)
+    robot = _pick(ROBOTS, 'robot', robot_name)(node)
     policy = _pick(POLICIES, 'policy', policy_name)(node)
     agent = Agent(policy=policy, skills=robot.skills, sensors=robot.sensors,
-                  clock=clock, logger=node.get_logger())
-    node.get_logger().info(f'{robot.name} will run the {policy_name!r} policy')
+                  logger=node.get_logger())
+    accepted = ', '.join(t.__name__ for t in agent.available_actions)
+    node.get_logger().info(
+        f'{robot.name} will run the {policy_name!r} policy; it may use: {accepted}')
     return agent, robot
 
 

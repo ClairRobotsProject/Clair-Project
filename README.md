@@ -142,7 +142,7 @@ clair_agent/                the ROS 2 package (package.xml, setup.py)
 │   ├── sensors/            read the robot and return Observations
 │   ├── observations/       what a Policy can see (plain data)
 │   ├── robots/             one file per robot: its Driver, Skills and Sensors
-│   └── ros/                ROS plumbing: the node that runs an Agent, clock, launch helpers
+│   └── ros/                ROS plumbing: the node that runs an Agent, launch helpers
 ├── config/                 dance.yaml (the choreography), gui.config (the Gazebo view)
 ├── launch/                 agent, turtlebot3_classic and turtlebot3_fortress launch files
 ├── worlds/                 the Gazebo Fortress world with the stand-in robot
@@ -172,7 +172,8 @@ ScriptedDancePolicy --Action--> Agent --execute--> BaseMotionSkill --set_velocit
 | Skill | `core/skill.py` | `BaseMotionSkill` | `skills/base_motion.py` |
 | Driver | `core/driver.py`, family `drivers/differential_drive.py` | `TurtleBot3Driver` | `drivers/turtlebot3.py` |
 | Sensor | `core/sensor.py`, ROS helper `sensors/topic_sensor.py` | `OdometrySensor`, `RGBCamera` | `sensors/odometry.py`, `sensors/camera.py` |
-| Observation | `core/observation.py` | `OdometryObservation`, `RGBObservation` | `observations/odometry.py`, `observations/camera.py` |
+| Clock (a Sensor) | `sensors/clock.py` | `RosClockSensor` | `sensors/ros_clock.py` |
+| Observation | `core/observation.py` | `OdometryObservation`, `RGBObservation`, `ClockObservation` | `observations/odometry.py`, `observations/camera.py`, `observations/clock.py` |
 | Robot | `core/robot.py` | TurtleBot3 | `robots/turtlebot3.py` |
 
 Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with a Policy,
@@ -181,12 +182,19 @@ and `ros/node.py` runs the result. `TurtleBot3Driver` is the only code that publ
 
 Decisions taken where the design document left a choice open:
 
-- `Skill.execute` **blocks** until the action completes, fails or is cancelled, and
-  returns an `ExecutionResult` (`succeeded`, `cancelled`, `failed`).
+- The Agent works in **steps**, 20 a second by default (`control_rate_hz`): read every
+  Sensor, ask the Policy for the Action to do now, give it to the Skill that accepts it.
+  The Agent has no clock and times nothing.
+- The **clock is a Sensor**. Timing is the Policy's job: the dance reads the clock
+  Sensor's reading to know when each move has lasted long enough. Skills never see a
+  clock or a Sensor; an Action is a command for right now, repeated while it lasts.
+- Each **Skill lists the Action types it accepts**; those are the only Actions a Policy
+  may use, and the Agent logs them when it starts. Any other Action fails the run.
 - An Agent holds **one** Policy. `Policy.get_action` returning `None` ends the run.
 - The Agent hands the Policy a `CompositeObservation` holding the latest reading of
   every Sensor by name; a Sensor with no data yet reads as `None`.
-- Durations follow **simulation time**, so the dance is the same at any real-time factor.
+- The TurtleBot3's clock Sensor follows **simulation time**, so the dance is the same at
+  any real-time factor. Each move lasts its duration to within one step (1/20 s).
 
 ## Changing the dance
 

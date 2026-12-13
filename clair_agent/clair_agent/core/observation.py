@@ -5,12 +5,15 @@
 
 from abc import ABC
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, Optional, Type, TypeVar
+
+T = TypeVar('T', bound='Observation')
 
 
 @dataclass(frozen=True)
 class Observation(ABC):
-    """Base class for sensor output. ``stamp`` is seconds on the Agent's clock."""
+    """Base class for sensor output. ``stamp`` is when the reading was taken, in
+    seconds of the Sensor's own time source (0 if it has none)."""
 
     stamp: float = 0.0
 
@@ -26,3 +29,10 @@ class CompositeObservation(Observation):
 
     def get(self, sensor_name: str) -> Optional[Observation]:
         return self.observations.get(sensor_name)
+
+    def find(self, kind: Type[T]) -> Optional[T]:
+        """The first reading of type ``kind``, whatever its Sensor is called."""
+        for reading in self.observations.values():
+            if isinstance(reading, kind):
+                return reading
+        return None

@@ -4,29 +4,33 @@
 """Unit tests for the ROS-free core: Policy -> Action -> Skill -> Driver."""
 
 import os
-import threading
+from dataclasses import dataclass
 
 import pytest
 
 from clair_agent.actions import (
     ArcAction, DriveAction, RotateAction, StopAction)
-from clair_agent.core import Action, Agent, Clock, ExecutionStatus, Policy
+from clair_agent.core import (
+    Action, Agent, CompositeObservation, ExecutionStatus, Policy, Skill)
 from clair_agent.drivers import DifferentialDriveDriver
-from clair_agent.policies import ScriptedDancePolicy, parse_choreography
+from clair_agent.policies import DanceStep, ScriptedDancePolicy, parse_choreography
+from clair_agent.sensors.clock import ClockSensor
 from clair_agent.skills import BaseMotionSkill
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
 
 
-class FakeClock(Clock):
+class FakeClock(ClockSensor):
+    """A clock Sensor whose time moves only when a test moves it."""
 
     def __init__(self):
+        super().__init__()
         self.t = 0.0
 
     def now(self):
         return self.t
 
-    def sleep(self, seconds):
+    def advance(self, seconds):
         self.t += seconds
 
 
@@ -41,76 +45,81 @@ class FakeDriver(DifferentialDriveDriver):
         self.commands.append(self.clamp(linear, angular))
 
 
-def make_agent(steps, clock=None):
-    clock = clock or FakeClock()
-    driver = FakeDriver()
-    agent = Agent(ScriptedDancePolicy(steps),
-                  [BaseMotionSkill(driver, clock, rate_hz=10.0)], clock=clock)
-    return agent, driver, clock
+def make_agent(steps, step_seconds=0.1, driver=None):
+    """The dance on a fake robot; each Agent step moves the fake clock forward."""
+    clock = FakeClock()
+    driver = driver or FakeDriver()
+    agent = Agent(ScriptedDancePolicy(steps), [BaseMotionSkill(driver)], [clock])
+    return agent, driver, clock, (lambda: clock.advance(step_seconds))
 
 
 def test_dance_runs_every_step_through_the_driver_and_stops():
-    steps = [DriveAction(linear=0.1, duration=1.0),
-             RotateAction(angular=1.0, duration=0.5),
-             StopAction(duration=0.2)]
-    agent, driver, clock = make_agent(steps)
+    steps = [DanceStep(DriveAction(linear=0.1), 1.0),
+             DanceStep(RotateAction(angular=1.0), 0.5),
+             DanceStep(StopAction(), 0.2)]
+    agent, driver, clock, pace = make_agent(steps)
 
-    report = agent.run()
+    report = agent.run(pace)
 
     assert report.ok
-    assert [a for a, _ in report.steps] == steps
-    assert all(r.status is ExecutionStatus.SUCCEEDED for _, r in report.steps)
+    assert report.actions == [s.action for s in steps]
     assert clock.t == pytest.approx(1.7)
     assert (0.1, 0.0) in driver.commands and (0.0, 1.0) in driver.commands
     assert driver.commands[-1] == (0.0, 0.0)
 
 
-def test_skill_holds_velocity_for_the_duration_then_stops():
-    clock, driver = FakeClock(), FakeDriver()
-    skill = BaseMotionSkill(driver, clock, rate_hz=4.0)  # 0.25 s: exact in binary
+def test_the_policy_holds_each_move_for_its_duration_on_the_clock():
+    agent, driver, clock, pace = make_agent(
+        [DanceStep(DriveAction(linear=0.1), 1.0)], step_seconds=0.25)  # exact in binary
 
-    result = skill.execute(DriveAction(linear=0.1, duration=1.0), threading.Event())
-
-    assert result.ok
+    assert agent.run(pace).ok
     assert clock.t == pytest.approx(1.0)
-    assert driver.commands[:-1] == [(0.1, 0.0)] * 4
-    assert driver.commands[-1] == (0.0, 0.0)
+    assert driver.commands[:4] == [(0.1, 0.0)] * 4
+    assert set(driver.commands[4:]) == {(0.0, 0.0)}
+
+
+@pytest.mark.parametrize('step_seconds', [0.01, 0.05, 0.1])
+def test_timing_follows_the_clock_not_how_often_the_agent_steps(step_seconds):
+    steps = [DanceStep(DriveAction(linear=0.1), 1.0), DanceStep(StopAction(), 0.5)]
+    agent, _, clock, pace = make_agent(steps, step_seconds)
+    report = agent.run(pace)
+    assert report.ok
+    assert clock.t == pytest.approx(1.5, abs=step_seconds)
+    assert report.steps == pytest.approx(1.5 / step_seconds, abs=2)
 
 
 def test_driver_clamps_to_robot_limits():
-    agent, driver, _ = make_agent([ArcAction(linear=5.0, angular=-9.0, duration=0.1)])
-    agent.run()
+    agent, driver, _, pace = make_agent([DanceStep(ArcAction(linear=5.0, angular=-9.0), 0.1)])
+    agent.run(pace)
     assert driver.commands[0] == (0.22, -2.84)
 
 
 def test_cancel_stops_the_robot_and_skips_remaining_steps():
-    steps = [DriveAction(linear=0.1, duration=10.0),
-             RotateAction(angular=1.0, duration=10.0)]
-    agent, driver, clock = make_agent(steps)
-    original_sleep = clock.sleep
+    steps = [DanceStep(DriveAction(linear=0.1), 10.0),
+             DanceStep(RotateAction(angular=1.0), 10.0)]
+    agent, driver, clock, _ = make_agent(steps)
 
-    def sleep_then_cancel(seconds):
-        original_sleep(seconds)
+    def pace_then_cancel():
+        clock.advance(0.1)
         if clock.t >= 1.0:
             agent.cancel()
 
-    clock.sleep = sleep_then_cancel
-    report = agent.run()
+    report = agent.run(pace_then_cancel)
 
     assert report.status is ExecutionStatus.CANCELLED
-    assert len(report.steps) == 1
+    assert len(report.actions) == 1
     assert clock.t < 2.0
     assert driver.commands[-1] == (0.0, 0.0)
     assert (0.0, 1.0) not in driver.commands
 
 
 def test_agent_can_run_again_after_reset():
-    agent, driver, _ = make_agent([DriveAction(linear=0.1, duration=0.3)])
-    first = agent.run()
+    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 0.3)])
+    first = agent.run(pace)
     agent.reset()
-    second = agent.run()
+    second = agent.run(pace)
     assert first.ok and second.ok
-    assert len(first.steps) == len(second.steps) == 1
+    assert len(first.actions) == len(second.actions) == 1
 
 
 def test_action_without_a_skill_fails_and_stops():
@@ -122,11 +131,12 @@ def test_action_without_a_skill_fails_and_stops():
             return Wave()
 
     driver = FakeDriver()
-    agent = Agent(WavePolicy(), [BaseMotionSkill(driver, FakeClock())])
-    report = agent.run()
+    agent = Agent(WavePolicy(), [BaseMotionSkill(driver)])
+    report = agent.run(lambda: None)
 
     assert report.status is ExecutionStatus.FAILED
-    assert 'no skill' in report.message
+    assert 'no skill can execute Wave' in report.message
+    assert 'DriveAction, RotateAction, ArcAction, StopAction' in report.message
     assert driver.commands == [(0.0, 0.0)]
 
 
@@ -137,24 +147,130 @@ def test_driver_error_is_reported_as_failure():
                 raise RuntimeError('link down')
             super().set_velocity(linear, angular)
 
-    clock = FakeClock()
-    agent = Agent(ScriptedDancePolicy([DriveAction(linear=0.1, duration=1.0)]),
-                  [BaseMotionSkill(BrokenDriver(), clock)], clock=clock)
-    report = agent.run()
+    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 1.0)],
+                                   driver=BrokenDriver())
+    report = agent.run(pace)
     assert report.status is ExecutionStatus.FAILED
     assert 'link down' in report.message
 
 
+def test_a_driver_that_cannot_even_stop_is_reported_not_raised():
+    class DeadDriver(FakeDriver):
+        def set_velocity(self, linear, angular):
+            raise RuntimeError('link down')
+
+    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 1.0)],
+                                   driver=DeadDriver())
+    report = agent.run(pace)
+    assert report.status is ExecutionStatus.FAILED
+    assert 'link down' in report.message
+
+
+def test_the_agent_needs_no_clock_but_the_dance_does():
+    agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
+                  [BaseMotionSkill(FakeDriver())])
+    with pytest.raises(RuntimeError, match='needs a clock Sensor'):
+        agent.run(lambda: None)
+
+
+def test_a_policy_times_itself_by_reading_the_clock():
+    class DriveThenTurn(Policy):
+        def __init__(self):
+            self.start = None
+
+        def get_action(self, observation):
+            now = observation.get('clock').time
+            if self.start is None:
+                self.start = now
+            if now - self.start < 2.0:
+                return DriveAction(linear=0.15)
+            if now - self.start < 3.0:
+                return RotateAction(angular=1.0)
+            return None
+
+    clock, driver = FakeClock(), FakeDriver()
+    agent = Agent(DriveThenTurn(), [BaseMotionSkill(driver)], [clock])
+    report = agent.run(lambda: clock.advance(0.5))
+    assert report.ok
+    assert driver.commands[:6] == [(0.15, 0.0)] * 4 + [(0.0, 1.0)] * 2
+    assert clock.t == pytest.approx(3.0)
+
+
+def test_moving_to_another_skill_stops_the_previous_one():
+    @dataclass(frozen=True)
+    class Wave(Action):
+        pass
+
+    class WaveSkill(Skill):
+        actions = (Wave,)
+
+        def __init__(self, driver):
+            super().__init__('wave', [driver])
+            self.waves = 0
+
+        def execute(self, action):
+            self.waves += 1
+
+    class DriveThenWave(Policy):
+        def __init__(self):
+            self.plan = [DriveAction(linear=0.1), Wave(), None]
+
+        def get_action(self, observation):
+            return self.plan.pop(0)
+
+    base = FakeDriver()
+    wave = WaveSkill(FakeDriver())
+    Agent(DriveThenWave(), [BaseMotionSkill(base), wave]).run(lambda: None)
+    assert base.commands[:2] == [(0.1, 0.0), (0.0, 0.0)]  # stopped before the wave
+    assert wave.waves == 1
+
+
+def test_the_skills_decide_which_actions_a_policy_may_use():
+    @dataclass(frozen=True)
+    class Wave(Action):
+        pass
+
+    class WaveSkill(Skill):
+        actions = (Wave,)
+
+        def execute(self, action):
+            pass
+
+    agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
+                  [BaseMotionSkill(FakeDriver()), WaveSkill('wave', [FakeDriver()])])
+    assert agent.available_actions == [
+        DriveAction, RotateAction, ArcAction, StopAction, Wave]
+
+
+def test_a_skill_must_list_the_actions_it_accepts():
+    class Silent(Skill):
+        def execute(self, action):
+            pass
+
+    with pytest.raises(ValueError, match='must list the Action types'):
+        Silent('silent', [FakeDriver()])
+
+
+def test_find_returns_a_reading_by_type_whatever_the_sensor_is_called():
+    clock = FakeClock()
+    clock.name = 'rtc'
+    clock.advance(4.0)
+    observation = CompositeObservation(observations={'rtc': clock.read(), 'odom': None})
+    assert observation.find(type(clock.read())).time == 4.0
+    assert observation.find(DriveAction) is None
+
+
 def test_choreography_parsing_picks_action_types_and_repeats():
-    actions = parse_choreography({'dance': [
+    steps = parse_choreography({'dance': [
         {'name': 'fwd', 'linear': 0.1, 'duration': 1},
         {'angular': 1.0, 'duration': 1, 'repeat': 2},
         {'linear': 0.1, 'angular': 1.0, 'duration': 1},
         {'duration': 0.5},
     ]})
-    assert [type(a) for a in actions] == [
+    assert [type(s.action) for s in steps] == [
         DriveAction, RotateAction, RotateAction, ArcAction, StopAction]
-    assert actions[0].label == 'fwd'
+    assert steps[0].action.label == 'fwd'
+    assert [s.duration for s in steps] == [1, 1, 1, 1, 0.5]
 
 
 @pytest.mark.parametrize('bad', [
@@ -169,9 +285,9 @@ def test_choreography_parsing_rejects_bad_input(bad):
 def test_default_dance_file_is_valid_and_within_burger_limits():
     policy = ScriptedDancePolicy.from_yaml(DANCE_YAML)
     assert len(policy) > 0
-    while (action := policy.get_action(None)) is not None:
-        assert abs(action.linear) <= 0.22
-        assert abs(action.angular) <= 2.84
+    for step in policy.steps:
+        assert abs(step.action.linear) <= 0.22
+        assert abs(step.action.angular) <= 2.84
 
 
 def test_ros_free_layers_do_not_mention_ros():
@@ -181,6 +297,7 @@ def test_ros_free_layers_do_not_mention_ros():
     package = pathlib.Path(clair_agent.__file__).parent
     sources = [path for folder in ('core', 'actions', 'observations', 'policies', 'skills')
                for path in (package / folder).glob('*.py')]
+    sources += [package / 'sensors' / 'clock.py', package / 'sensors' / 'wall_clock.py']
     assert sources
     for path in sources:
         text = path.read_text()

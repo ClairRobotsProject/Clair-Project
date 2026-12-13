@@ -6,21 +6,21 @@
 import logging
 import threading
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence
+from typing import Callable, List, Optional, Sequence, Type
 
 from .action import Action
-from .clock import Clock, WallClock
 from .observation import CompositeObservation
 from .policy import Policy
 from .sensor import Sensor
-from .skill import ExecutionResult, ExecutionStatus, Skill
+from .skill import ExecutionStatus, Skill
 
 
 @dataclass
 class RunReport:
     status: ExecutionStatus
     message: str = ''
-    steps: List[tuple] = field(default_factory=list)  # (Action, ExecutionResult)
+    actions: List[Action] = field(default_factory=list)  # each new Action, in order
+    steps: int = 0                                        # times the Policy was asked
 
     @property
     def ok(self) -> bool:
@@ -28,26 +28,35 @@ class RunReport:
 
 
 class Agent:
-    """Runs the control cycle: observe -> Policy.get_action -> Skill.execute.
+    """Runs the control cycle, one step at a time: observe -> Policy -> Skill.
 
-    The Agent holds one active Policy, any number of Skills and Sensors. It
-    always stops every Skill when a run ends, however it ends.
+    At every step the Agent reads every Sensor, asks the Policy for an Action, and
+    hands that Action to the Skill that accepts it. The Agent never reads a clock
+    and never times anything: a Policy that cares about time reads the robot's
+    clock Sensor like any other Sensor and decides when to change its Action.
+
+    When the Policy moves to an Action of a different Skill, the previous Skill is
+    stopped. When a run ends, however it ends, every Skill is stopped.
     """
 
     def __init__(self, policy: Policy, skills: Sequence[Skill],
-                 sensors: Sequence[Sensor] = (), clock: Optional[Clock] = None,
-                 logger=None):
+                 sensors: Sequence[Sensor] = (), logger=None):
         self.policy = policy
         self.skills = list(skills)
         self.sensors = list(sensors)
-        self.clock = clock or WallClock()
         self.log = logger or logging.getLogger('clair_agent')
         self._cancel = threading.Event()
 
+    @property
+    def available_actions(self) -> List[Type[Action]]:
+        """The Action types the Policy may return: the ones the Skills accept."""
+        types: List[Type[Action]] = []
+        for skill in self.skills:
+            types += [t for t in skill.actions if t not in types]
+        return types
+
     def observe(self) -> CompositeObservation:
-        return CompositeObservation(
-            stamp=self.clock.now(),
-            observations={s.name: s.read() for s in self.sensors})
+        return CompositeObservation(observations={s.name: s.read() for s in self.sensors})
 
     def skill_for(self, action: Action) -> Optional[Skill]:
         for skill in self.skills:
@@ -63,42 +72,60 @@ class Agent:
         self._cancel.clear()
         self.policy.reset()
 
-    def run(self) -> RunReport:
+    def run(self, pace: Callable[[], None]) -> RunReport:
+        """Step until the Policy returns None, an Action fails, or ``cancel()`` is called.
+
+        ``pace`` is called after every step and sets how often the Policy is asked;
+        the ROS node passes one that sleeps 1/20 s. Tests pass one that moves a fake
+        clock forward.
+        """
         report = RunReport(ExecutionStatus.SUCCEEDED)
-        step = 0
+        active: Optional[Skill] = None
+        current: Optional[Action] = None
         try:
             while not self._cancel.is_set():
                 action = self.policy.get_action(self.observe())
+                report.steps += 1
                 if action is None:
-                    report.message = f'policy finished after {step} actions'
+                    report.message = f'policy finished after {len(report.actions)} actions'
                     break
-                step += 1
                 skill = self.skill_for(action)
                 if skill is None:
-                    result = ExecutionResult(
-                        ExecutionStatus.FAILED, f'no skill can execute {action.name}')
-                else:
-                    self.log.info(f'[{step}] policy -> {action} -> skill {skill.name!r}')
-                    result = skill.execute(action, self._cancel)
-                report.steps.append((action, result))
-                self.log.info(
-                    f'[{step}] {action.name}: {result.status.value}'
-                    + (f' ({result.message})' if result.message else ''))
-                if not result.ok:
-                    report.status = result.status
+                    accepted = ', '.join(t.__name__ for t in self.available_actions)
+                    report.status = ExecutionStatus.FAILED
                     report.message = (
-                        result.message or f'{action.name} {result.status.value}')
+                        f'no skill can execute {action.name}; the skills accept: {accepted}')
+                    self.log.error(report.message)
                     break
+                if action is not current and action != current:
+                    report.actions.append(action)
+                    self.log.info(
+                        f'[{len(report.actions)}] policy -> {action} -> skill {skill.name!r}')
+                    current = action
+                if active is not None and skill is not active:
+                    self._stop(active)
+                active = skill
+                try:
+                    skill.execute(action)
+                except Exception as exc:
+                    report.status = ExecutionStatus.FAILED
+                    report.message = f'{skill.name} failed: {exc}'
+                    self.log.error(report.message)
+                    break
+                pace()
             if self._cancel.is_set() and report.status is not ExecutionStatus.FAILED:
                 report.status = ExecutionStatus.CANCELLED
-                report.message = f'cancelled after {step} actions'
+                report.message = f'cancelled after {len(report.actions)} actions'
         finally:
             self.stop()
         return report
 
+    def _stop(self, skill: Skill) -> None:
+        try:
+            skill.stop()
+        except Exception as exc:  # stopping must reach every skill
+            self.log.error(f'failed to stop skill {skill.name!r}: {exc}')
+
     def stop(self) -> None:
         for skill in self.skills:
-            try:
-                skill.stop()
-            except Exception as exc:  # stopping must reach every skill
-                self.log.error(f'failed to stop skill {skill.name!r}: {exc}')
+            self._stop(skill)

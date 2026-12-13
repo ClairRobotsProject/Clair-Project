@@ -18,12 +18,10 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Empty
 
-from clair_agent.core import Agent, Clock, ExecutionStatus, Robot
+from clair_agent.core import Agent, ExecutionStatus, Robot
 from clair_agent.observations import OdometryObservation
 
-from .clock import RosClock
-
-BuildAgent = Callable[[Node, Clock], Tuple[Agent, Robot]]
+BuildAgent = Callable[[Node], Tuple[Agent, Robot]]
 
 
 class AgentNode(Node):
@@ -31,6 +29,8 @@ class AgentNode(Node):
     def __init__(self, build_agent: BuildAgent):
         super().__init__('agent')
         self.runs = self.declare_parameter('runs', 1).value
+        # How often the Agent asks the Policy for an Action (and re-sends commands).
+        self.step_period = 1.0 / self.declare_parameter('control_rate_hz', 20.0).value
         self.startup_timeout = self.declare_parameter('startup_timeout', 60.0).value
         # Service called between runs to put the robot back at its start pose.
         # '' disables it. Type is 'empty' (Gazebo Classic /reset_world) or
@@ -45,17 +45,13 @@ class AgentNode(Node):
             raise ValueError(
                 f'unknown reset_service_type {self.reset_service_type!r}')
 
-        self.clock = RosClock(self)
-        self.agent, self.robot = build_agent(self, self.clock)
+        self.agent, self.robot = build_agent(self)
 
     def wait_until_ready(self, stop: threading.Event) -> bool:
-        """Wait until every Driver is connected, every Sensor has data, and time runs."""
+        """Wait until every Driver is connected and every Sensor, the clock too, has data."""
         deadline = time.monotonic() + self.startup_timeout
-        sim_time = self.get_parameter('use_sim_time').value
         while not stop.is_set() and time.monotonic() < deadline:
             missing = self.robot.not_ready()
-            if sim_time and self.clock.now() == 0.0:
-                missing.append('/clock')
             if not missing:
                 return True
             self.get_logger().info(
@@ -117,7 +113,7 @@ class AgentNode(Node):
             self.agent.reset()
             self.get_logger().info(f'=== run {run}/{self.runs} ===')
             self.log_pose('start')
-            report = self.agent.run()
+            report = self.agent.run(pace=lambda: time.sleep(self.step_period))
             self.log_pose('end')
             self.get_logger().info(
                 f'run {run}: {report.status.value} - {report.message}')

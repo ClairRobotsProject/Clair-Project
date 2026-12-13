@@ -24,7 +24,8 @@ FORBIDDEN_IMPORTS = ('rclpy', 'geometry_msgs', 'nav_msgs', 'sensor_msgs', 'std_s
                      'ament_index_python')
 # Packages that must stay free of ROS, and ROS-free files in other packages.
 PURE = ('core', 'actions', 'observations', 'policies', 'skills')
-PURE_FILES = ('drivers/differential_drive.py', 'drivers/__init__.py')
+PURE_FILES = ('drivers/differential_drive.py', 'drivers/__init__.py',
+              'sensors/__init__.py', 'sensors/clock.py', 'sensors/wall_clock.py')
 POLICY_FORBIDDEN_WORDS = ('cmd_vel', 'Twist', 'publish')
 
 

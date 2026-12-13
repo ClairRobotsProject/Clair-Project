@@ -8,6 +8,7 @@ in ``sensors/`` (each file here has a Sensor file of the same name there).
 """
 
 from .camera import RGBObservation
+from .clock import ClockObservation
 from .odometry import OdometryObservation
 
-__all__ = ['OdometryObservation', 'RGBObservation']
+__all__ = ['ClockObservation', 'OdometryObservation', 'RGBObservation']

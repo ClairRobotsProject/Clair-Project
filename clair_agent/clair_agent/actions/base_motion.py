@@ -10,7 +10,7 @@ from clair_agent.core import Action
 
 @dataclass(frozen=True)
 class BaseMotionAction(Action):
-    """Hold a body velocity for a fixed duration, then stop.
+    """Move at a body velocity, for as long as the Policy keeps returning it.
 
     ``linear`` is forward speed in m/s (negative = backwards) and ``angular``
     is yaw rate in rad/s (positive = counter-clockwise).
@@ -18,17 +18,12 @@ class BaseMotionAction(Action):
 
     linear: float = 0.0
     angular: float = 0.0
-    duration: float = 0.0
     label: str = ''
-
-    def __post_init__(self):
-        if self.duration < 0:
-            raise ValueError('duration must be >= 0')
 
     def __str__(self) -> str:
         tag = f'{self.label}: ' if self.label else ''
         return (f'{self.name}({tag}linear={self.linear:+.2f} m/s, '
-                f'angular={self.angular:+.2f} rad/s, {self.duration:.2f} s)')
+                f'angular={self.angular:+.2f} rad/s)')
 
 
 @dataclass(frozen=True)
@@ -48,9 +43,8 @@ class ArcAction(BaseMotionAction):
 
 @dataclass(frozen=True)
 class StopAction(BaseMotionAction):
-    """Stand still for ``duration`` seconds."""
+    """Stand still."""
 
     def __post_init__(self):
-        super().__post_init__()
         if self.linear or self.angular:
             raise ValueError('StopAction cannot carry a velocity')

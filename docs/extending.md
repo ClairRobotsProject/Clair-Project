@@ -15,16 +15,22 @@ All code lives in `clair_agent/clair_agent/`. Three rules cover where everything
 | Ask the robot for something new | an `Action` dataclass | `actions/<kind>.py` | write a Skill that executes it |
 | Carry out an Action | a `Skill` subclass | `skills/<kind>.py` | give it to a robot in `robots/<robot>.py` |
 | Read a new sensor | a `Sensor` subclass and its `Observation` | `sensors/<name>.py`, `observations/<name>.py` | give it to a robot in `robots/<robot>.py` |
+| Use another time source | a `ClockSensor` subclass | `sensors/<name>_clock.py` | give it to a robot instead of its current clock |
 | Command new hardware | a `Driver` subclass | `drivers/<robot>.py` | use it in `robots/<robot>.py` |
-| Support a new robot | a `build(node, clock)` function | `robots/<robot>.py` | add it to `ROBOTS` in `main.py` |
+| Support a new robot | a `build(node)` function | `robots/<robot>.py` | add it to `ROBOTS` in `main.py` |
 
 `core/`, `actions/`, `observations/`, `policies/` and `skills/` must not import ROS.
 `scripts/check_architecture.py` checks this on every commit and in CI.
 
 ## A Policy (your algorithm)
 
-A Policy receives the latest reading of every Sensor and returns the next Action, or
-`None` when it is finished. The Agent calls it again after each Action completes.
+A Policy is passive: it never reads Sensors itself. At every step (20 times a second by
+default) the Agent hands it the latest reading of every Sensor, and it returns the Action
+the robot should be doing now, or `None` when it is finished. To keep doing something,
+return the same Action again. The Agent never times anything, so **how long each Action
+lasts is the Policy's decision**: it reads the clock Sensor like any other Sensor. A Policy
+may only return Actions that one of the robot's Skills accepts; the Agent logs that list
+when it starts.
 
 ```python
 # clair_agent/clair_agent/policies/drive_one_metre.py
@@ -41,11 +47,48 @@ class DriveOneMetrePolicy(Policy):
     def get_action(self, observation: CompositeObservation) -> Optional[Action]:
         odom = observation.get('odom')        # an OdometryObservation, or None
         if odom is None:
-            return StopAction(duration=0.1)   # no odometry yet: wait
+            return StopAction()               # no odometry yet: wait
         if math.hypot(odom.x, odom.y) >= 1.0:
             return None                       # done: the run ends as succeeded
-        return DriveAction(linear=0.15, duration=0.1)
+        return DriveAction(linear=0.15)
 ```
+
+A Policy that works by time reads the clock instead. This one drives for 2 seconds,
+turns for 1, and finishes:
+
+```python
+# clair_agent/clair_agent/policies/drive_then_turn.py
+from typing import Optional
+
+from clair_agent.actions import DriveAction, RotateAction
+from clair_agent.core import Action, CompositeObservation, Policy
+from clair_agent.observations import ClockObservation
+
+
+class DriveThenTurnPolicy(Policy):
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.start = None                     # clock time of the first step
+
+    def get_action(self, observation: CompositeObservation) -> Optional[Action]:
+        now = observation.find(ClockObservation).time
+        if self.start is None:
+            self.start = now
+        elapsed = now - self.start
+        if elapsed < 2.0:
+            return DriveAction(linear=0.15)
+        if elapsed < 3.0:
+            return RotateAction(angular=1.0)
+        return None
+```
+
+`observation.find(ClockObservation)` finds the clock whatever the robot calls it. The
+dance (`policies/dance.py`) works the same way, with its steps and durations read from
+`config/dance.yaml`. Times are as precise as one step: raise `control_rate_hz` for finer
+timing.
 
 Give it a name in `main.py`:
 
@@ -60,9 +103,11 @@ POLICIES = {
 
 Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
 
-- What you can read: `observation.get('<sensor name>')`. The TurtleBot3 has `'odom'`
-  (an `OdometryObservation`: `x`, `y`, `yaw`, `linear`, `angular`) and, with
-  `use_camera:=true`, `'rgb_camera'` (an `RGBObservation` holding a height × width × 3 image).
+- What you can read: `observation.get('<sensor name>')`, or `observation.find(<type>)`.
+  The TurtleBot3 has `'clock'`
+  (a `ClockObservation`: `time` in seconds), `'odom'` (an `OdometryObservation`: `x`, `y`,
+  `yaw`, `linear`, `angular`) and, with `use_camera:=true`, `'rgb_camera'` (an
+  `RGBObservation` holding a height × width × 3 image).
 - What you can return: an Action from `actions/`. Speeds are capped at the robot's limits
   by its Driver.
 - If your Policy needs settings, write a small function like `dance()` in `main.py` that
@@ -72,9 +117,11 @@ Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
 
 ## An Action and the Skill that carries it out
 
-An Action is plain data. A Skill says which Actions it accepts (`can_execute`) and carries
-them out through its Drivers (`execute`). The Agent gives each Action to the first Skill
-that accepts it.
+An Action is plain data: a command for right now. A Skill lists the Action types it
+accepts in `actions` and applies one Action through its Drivers in `execute`. At every
+step the Agent gives the Policy's Action to the first Skill that accepts it. When the
+Policy moves on to an Action of another Skill, or the run ends, the Agent calls the old
+Skill's `stop`. The Skill never sees the clock or any other Sensor.
 
 ```python
 # clair_agent/clair_agent/actions/gripper.py
@@ -90,33 +137,30 @@ class GripAction(Action):
 
 ```python
 # clair_agent/clair_agent/skills/gripper.py
-import threading
-
 from clair_agent.actions.gripper import GripAction
-from clair_agent.core import Action, ExecutionResult, ExecutionStatus, Skill
+from clair_agent.core import Skill
 from clair_agent.drivers import GripperDriver
 
 
 class GripperSkill(Skill):
 
+    actions = (GripAction,)
+
     def __init__(self, driver: GripperDriver, name: str = 'gripper'):
         super().__init__(name, [driver])
         self.driver = driver
 
-    def can_execute(self, action: Action) -> bool:
-        return isinstance(action, GripAction)
-
-    def execute(self, action: Action, cancel: threading.Event) -> ExecutionResult:
-        try:
-            self.driver.set_closed(action.close)
-        except Exception as exc:
-            return ExecutionResult(ExecutionStatus.FAILED, f'driver error: {exc}')
-        return ExecutionResult(ExecutionStatus.SUCCEEDED)
+    def execute(self, action: GripAction) -> None:
+        self.driver.set_closed(action.close)
 ```
 
-- `execute` blocks until the Action is done. In a long Action, check `cancel.is_set()`
-  regularly and return `ExecutionStatus.CANCELLED` when it is; see
-  `skills/base_motion.py`.
+To close the gripper and give it a second, a Policy returns `GripAction(close=True)` at
+every step until its clock reading is one second past when it started, then moves on.
+
+- `execute` must return quickly: send the command and return. It is called again at
+  every step while the Policy keeps returning the Action, so make it safe to repeat.
+- If something goes wrong, raise an exception; the Agent reports the Action as failed
+  and stops the robot.
 - A Skill talks to hardware only through its Drivers, so it needs no ROS.
 
 ## A Driver
@@ -190,6 +234,29 @@ Add it to a robot's `build()` (next section). Policies then read it with
 `observation.get('battery')`. The Agent waits until **every** Sensor has data before it
 starts, so only attach Sensors whose topic the robot or simulation really publishes.
 
+### The clock is a Sensor too
+
+A clock is an ordinary Sensor that reports the time as a `ClockObservation`. Nothing in the
+framework reads it; Policies that care about time do. Two come with the code:
+`RosClockSensor` (simulation time under Gazebo, ROS time otherwise) and `WallClockSensor`
+(the computer's clock). Another time source, such as a real-time clock chip, subclasses
+`ClockSensor` (`sensors/clock.py`) and implements one method:
+
+```python
+# clair_agent/clair_agent/sensors/rtc_clock.py
+from .clock import ClockSensor
+
+
+class RtcClockSensor(ClockSensor):
+
+    def __init__(self, rtc, name: str = 'clock'):
+        super().__init__(name)
+        self.rtc = rtc
+
+    def now(self):
+        return self.rtc.seconds()   # current time in seconds, or None if not started
+```
+
 ## A robot
 
 A robot file picks the Driver(s), Skills and Sensors, and reads the robot's own ROS
@@ -200,18 +267,19 @@ parameter names.
 # clair_agent/clair_agent/robots/my_robot.py
 from rclpy.node import Node
 
-from clair_agent.core import Clock, Robot
+from clair_agent.core import Robot
 from clair_agent.drivers.my_robot import MyRobotDriver
-from clair_agent.sensors import OdometrySensor
+from clair_agent.sensors.odometry import OdometrySensor
+from clair_agent.sensors.ros_clock import RosClockSensor
 from clair_agent.skills import BaseMotionSkill
 
 
-def build(node: Node, clock: Clock) -> Robot:
+def build(node: Node) -> Robot:
     topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
     driver = MyRobotDriver(node, topic)
     return Robot(name='My robot',
-                 skills=[BaseMotionSkill(driver, clock)],
-                 sensors=[OdometrySensor(node, 'odom')])
+                 skills=[BaseMotionSkill(driver)],
+                 sensors=[RosClockSensor(node), OdometrySensor(node, 'odom')])
 ```
 
 Give it a name in `main.py`:
@@ -242,4 +310,5 @@ cd .. && pre-commit run --all-files           # lint and the architecture check
 ```
 
 Test a new Policy or Skill without ROS by running it on a fake robot: `FakeDriver` and
-`FakeClock` in `clair_agent/test/test_architecture.py` show how.
+`FakeClock` (a clock Sensor whose time moves only when the test moves it) in
+`clair_agent/test/test_architecture.py` show how.

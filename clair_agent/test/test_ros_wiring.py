@@ -16,7 +16,7 @@ from rclpy.parameter import Parameter  # noqa: E402
 
 from clair_agent import main  # noqa: E402
 from clair_agent.core import Agent, Robot  # noqa: E402
-from clair_agent.ros.clock import RosClock  # noqa: E402
+from clair_agent.sensors.clock import ClockSensor  # noqa: E402
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
 
@@ -43,12 +43,14 @@ def make_node():
 @pytest.mark.parametrize('policy_name', sorted(main.POLICIES))
 def test_every_listed_robot_and_policy_builds(make_node, robot_name, policy_name):
     node = make_node(robot=robot_name, policy=policy_name)
-    agent, robot = main.build_agent(node, RosClock(node))
+    agent, robot = main.build_agent(node)
     assert isinstance(agent, Agent) and isinstance(robot, Robot)
     assert robot.skills and agent.skills == robot.skills
+    assert any(isinstance(s, ClockSensor) for s in robot.sensors)
+    assert agent.available_actions
 
 
 def test_unknown_names_are_rejected(make_node):
     node = make_node(robot='no_such_robot')
     with pytest.raises(ValueError, match='unknown robot'):
-        main.build_agent(node, RosClock(node))
+        main.build_agent(node)

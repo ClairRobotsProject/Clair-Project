@@ -3,8 +3,9 @@
 
 """Action types: what a Policy can ask the robot to do. Plain data, no ROS.
 
-Add one: a frozen dataclass subclassing ``core.Action`` in a file named after the
-kind of motion, then a Skill in ``skills/`` that can execute it.
+An Action is a command for right now; the Policy repeats it for as long as it wants.
+Add one: a frozen dataclass subclassing ``core.Action``, then a Skill in ``skills/``
+that lists it in its ``actions``.
 """
 
 from .base_motion import (

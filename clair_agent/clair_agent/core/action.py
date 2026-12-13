@@ -11,6 +11,8 @@ class Action(ABC):
 
     Concrete actions are plain data (see ``clair_agent.actions``). They carry
     no ROS types, so a Policy never depends on how the action is executed.
+    An Action is a command for right now: the Policy returns it again at every
+    step for as long as it wants it to continue.
     """
 
     @property

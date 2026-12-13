@@ -12,10 +12,10 @@ Folders, in the order a request flows through them:
     actions/       Action types: what a Policy can ask for (plain data, no ROS)
     skills/        carry out Actions through Drivers (no ROS)
     drivers/       talk to the hardware; a family per kind of robot, one class per robot
-    sensors/       read the robot and return Observations
+    sensors/       read the robot and return Observations (the clock is one too)
     observations/  Observation types: what a Policy can see (plain data, no ROS)
     robots/        one file per robot: which Driver, Skills and Sensors it has
-    ros/           ROS 2 plumbing shared by every robot: node, clock, launch helpers
+    ros/           ROS 2 plumbing shared by every robot: the node and launch helpers
 
 docs/extending.md shows how to add a Policy, Skill, Sensor or robot.
 """

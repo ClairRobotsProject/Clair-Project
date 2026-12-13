@@ -5,10 +5,10 @@
 """Design verification: keep the layers of the architecture apart.
 
 Rules (from docs/robot-agent-architecture.md):
-  * Core interfaces, Actions, Policies, Skills and the Driver base classes are
-    robot- and simulator-agnostic: they must not import ROS or Gazebo code.
-  * Only a Driver implementation may publish ``cmd_vel``; a Policy must not
-    contain transport or simulator command code.
+  * Core interfaces, Actions, Observations, Policies, Skills and the Driver families
+    are robot- and simulator-agnostic: they must not import ROS or Gazebo code.
+  * Only a Driver (and the robot file that configures it) may touch ``cmd_vel``;
+    a Policy must not contain transport or simulator command code.
 
 Exit status 1 and a list of violations when a rule is broken.
 """
@@ -22,8 +22,8 @@ PKG = pathlib.Path(__file__).resolve().parent.parent / 'clair_agent' / 'clair_ag
 FORBIDDEN_IMPORTS = ('rclpy', 'geometry_msgs', 'nav_msgs', 'sensor_msgs', 'std_srvs',
                      'ros_gz_interfaces', 'ros_gz_bridge', 'launch', 'launch_ros',
                      'ament_index_python')
-# Packages that must stay free of ROS, and files inside them that are exempt.
-PURE = ('core', 'actions', 'policies', 'skills')
+# Packages that must stay free of ROS, and ROS-free files in other packages.
+PURE = ('core', 'actions', 'observations', 'policies', 'skills')
 PURE_FILES = ('drivers/differential_drive.py', 'drivers/__init__.py')
 POLICY_FORBIDDEN_WORDS = ('cmd_vel', 'Twist', 'publish')
 
@@ -52,8 +52,8 @@ def main() -> int:
             for word in POLICY_FORBIDDEN_WORDS:
                 if word in source:
                     problems.append(f'{rel}: a Policy must not contain {word!r}')
-        if 'cmd_vel' in source and not rel.startswith(('drivers/', 'nodes/', 'launch_common')):
-            problems.append(f'{rel}: only a Driver (or the node wiring) may touch cmd_vel')
+        if 'cmd_vel' in source and not rel.startswith(('drivers/', 'robots/')):
+            problems.append(f'{rel}: only a Driver (or its robot file) may touch cmd_vel')
     for problem in problems:
         print(problem)
     print('architecture check:', 'FAILED' if problems else 'ok')

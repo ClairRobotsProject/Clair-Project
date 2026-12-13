@@ -2,11 +2,12 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-# Build the workspace and run the TurtleBot3 dance MVP.
+# Build the workspace and run an Agent on the simulated TurtleBot3 (the dance by default).
 #
 #   scripts/run_mvp.sh                 Gazebo Fortress stand-in (default)
 #   scripts/run_mvp.sh classic         official TurtleBot3 simulation (Gazebo Classic)
 #   scripts/run_mvp.sh runs:=3         extra arguments go to ros2 launch
+#   scripts/run_mvp.sh policy:=dance   choose the Policy (a name from main.py)
 #
 # The repository can live anywhere. Set COLCON_WS to use a particular
 # colcon workspace; otherwise an enclosing <workspace>/src tree is detected
@@ -74,10 +75,10 @@ case "${1:-}" in
 esac
 case "$sim" in
     classic)
-        launch_file=tb3_dance.launch.py
+        launch_file=turtlebot3_classic.launch.py
         reset_cmd=(ros2 service call /reset_world std_srvs/srv/Empty) ;;
     fortress)
-        launch_file=tb3_dance_fortress.launch.py
+        launch_file=turtlebot3_fortress.launch.py
         reset_cmd=(ros2 service call /world/dance_floor/set_pose
                    ros_gz_interfaces/srv/SetEntityPose
                    "{entity: {name: turtlebot3_burger}, pose: {orientation: {w: 1.0}}}") ;;
@@ -112,28 +113,28 @@ stop_simulation() {
 }
 trap stop_simulation EXIT
 
-# Ctrl+C reaches the running dance (the Agent stops the robot); this handler
+# Ctrl+C reaches the running Agent (which stops the robot); this handler
 # only records it, so the script can close Gazebo and exit cleanly.
 interrupted=false
 trap 'interrupted=true' INT
 
-dance=0
+run=0
 while :; do
-    dance=$((dance + 1))
-    if ((dance > 1)); then
+    run=$((run + 1))
+    if ((run > 1)); then
         "${reset_cmd[@]}" >>"$log" 2>&1 \
-            || echo "  could not reset the robot's pose; dancing from where it stopped"
+            || echo "  could not reset the robot's pose; starting from where it stopped"
     fi
     echo
-    echo "Dance $dance: running (Ctrl+C to stop)..."
+    echo "Run $run: running (Ctrl+C to stop)..."
     first_line=$(($(wc -l <"$log") + 1))
-    ros2 launch clair_agent dance.launch.py shutdown_when_done:=true "$@" >>"$log" 2>&1 || true
+    ros2 launch clair_agent agent.launch.py shutdown_when_done:=true "$@" >>"$log" 2>&1 || true
     tail -n +"$first_line" "$log" \
         | grep -E "run [0-9]+: |not ready|\[ERROR\]" \
         | sed -E 's/.*\]: run [0-9]+: /  result: /; s/.*\]: /  /' \
         || echo "  no result found; see $log"
     $interrupted && break
-    read -r -p "Dance again? [y/n] " answer || break
+    read -r -p "Run again? [y/n] " answer || break
     $interrupted && break
     [[ "$answer" =~ ^[Yy] ]] || break
 done

@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Launch pieces shared by the package's launch files."""
+"""Launch arguments and the Agent node, shared by every file in launch/."""
 
 from launch.actions import DeclareLaunchArgument, EmitEvent, RegisterEventHandler
 from launch.conditions import IfCondition
@@ -12,36 +12,44 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
-def dance_arguments():
+def agent_arguments():
     return [
+        DeclareLaunchArgument(
+            'robot', default_value='turtlebot3',
+            description='Robot to run on; a name from ROBOTS in main.py'),
+        DeclareLaunchArgument(
+            'policy', default_value='dance',
+            description='Policy to run; a name from POLICIES in main.py'),
         DeclareLaunchArgument(
             'model',
             default_value=EnvironmentVariable('TURTLEBOT3_MODEL', default_value='burger'),
             description='TurtleBot3 model: burger, waffle or waffle_pi'),
         DeclareLaunchArgument(
             'dance_file', default_value='',
-            description='Choreography YAML; empty uses config/dance.yaml'),
+            description='dance policy: choreography YAML; empty uses config/dance.yaml'),
         DeclareLaunchArgument(
-            'runs', default_value='1', description='How many times to perform the dance'),
+            'runs', default_value='1', description='How many times to run the Policy'),
         DeclareLaunchArgument(
             'use_camera', default_value='false',
             description='Attach the RGB camera Sensor (waffle_pi only)'),
         DeclareLaunchArgument(
             'shutdown_when_done', default_value='false',
-            description='Shut the whole launch down when the dance ends'),
+            description='Shut the whole launch down when the Agent finishes'),
         DeclareLaunchArgument(
             'start_agent', default_value='true',
-            description='Start the dance Agent; false starts only the simulation'),
+            description='Start the Agent; false starts only the simulation'),
     ]
 
 
-def dance_actions(reset_service='', reset_service_type='empty'):
-    """The dance Agent node, plus an optional shutdown when it exits."""
+def agent_actions(reset_service='', reset_service_type='empty'):
+    """The Agent node, plus an optional shutdown when it exits."""
     node = Node(
-        package='clair_agent', executable='dance_agent', name='dance_agent',
-        output='screen',    condition=IfCondition(LaunchConfiguration('start_agent')),
+        package='clair_agent', executable='agent', name='agent',
+        output='screen', condition=IfCondition(LaunchConfiguration('start_agent')),
         parameters=[{
             'use_sim_time': True,
+            'robot': LaunchConfiguration('robot'),
+            'policy': LaunchConfiguration('policy'),
             'model': LaunchConfiguration('model'),
             'dance_file': LaunchConfiguration('dance_file'),
             'runs': ParameterValue(LaunchConfiguration('runs'), value_type=int),
@@ -53,6 +61,6 @@ def dance_actions(reset_service='', reset_service_type='empty'):
     shutdown = RegisterEventHandler(
         OnProcessExit(
             target_action=node,
-            on_exit=[EmitEvent(event=Shutdown(reason='dance finished'))]),
+            on_exit=[EmitEvent(event=Shutdown(reason='agent finished'))]),
         condition=IfCondition(LaunchConfiguration('shutdown_when_done')))
     return [node, shutdown]

@@ -1,45 +1,35 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""MVP entry point: a TurtleBot3 dances through Policy -> Action -> Skill -> Driver."""
+"""The ROS node that runs an Agent: build it, wait for the robot, run, reset, stop.
 
-import os
+Shared by every robot and Policy. ``main.py`` decides what gets built; this file only
+runs it. The robot is always stopped before the node exits, including on Ctrl-C.
+"""
+
 import signal
-import sys
 import threading
 import time
+from typing import Callable, Tuple
 
 import rclpy
-from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Empty
 
-from clair_agent.core import Agent, ExecutionStatus
-from clair_agent.drivers.turtlebot3_driver import TurtleBot3Driver
-from clair_agent.policies import ScriptedDancePolicy
-from clair_agent.sensors.ros_sensors import OdometrySensor, RGBCamera
-from clair_agent.skills import BaseMotionSkill
+from clair_agent.core import Agent, Clock, ExecutionStatus, Robot
+from clair_agent.observations import OdometryObservation
 
-from .ros_clock import RosClock
+from .clock import RosClock
+
+BuildAgent = Callable[[Node, Clock], Tuple[Agent, Robot]]
 
 
-class DanceNode(Node):
+class AgentNode(Node):
 
-    def __init__(self):
-        super().__init__('dance_agent')
-        default_dance = os.path.join(
-            get_package_share_directory('clair_agent'), 'config', 'dance.yaml')
-        model = self.declare_parameter(
-            'model', os.environ.get('TURTLEBOT3_MODEL', 'burger')).value
-        dance_file = self.declare_parameter('dance_file', '').value or default_dance
-        cmd_vel_topic = self.declare_parameter('cmd_vel_topic', 'cmd_vel').value
-        odom_topic = self.declare_parameter('odom_topic', 'odom').value
-        stamped = self.declare_parameter('stamped_cmd_vel', False).value
-        rate_hz = self.declare_parameter('command_rate_hz', 20.0).value
-        use_camera = self.declare_parameter('use_camera', False).value
-        camera_topic = self.declare_parameter('camera_topic', 'camera/image_raw').value
+    def __init__(self, build_agent: BuildAgent):
+        super().__init__('agent')
         self.runs = self.declare_parameter('runs', 1).value
         self.startup_timeout = self.declare_parameter('startup_timeout', 60.0).value
         # Service called between runs to put the robot back at its start pose.
@@ -56,30 +46,14 @@ class DanceNode(Node):
                 f'unknown reset_service_type {self.reset_service_type!r}')
 
         self.clock = RosClock(self)
-        self.driver = TurtleBot3Driver(self, model, cmd_vel_topic, stamped)
-        self.odom = OdometrySensor(self, odom_topic)
-        sensors = [self.odom]
-        if use_camera:
-            sensors.append(RGBCamera(self, camera_topic))
-        policy = ScriptedDancePolicy.from_yaml(dance_file)
-        self.agent = Agent(
-            policy=policy,
-            skills=[BaseMotionSkill(self.driver, self.clock, rate_hz)],
-            sensors=sensors, clock=self.clock, logger=self.get_logger())
-        self.get_logger().info(
-            f'TurtleBot3 {model}: {len(policy)} dance steps, '
-            f'{policy.total_duration:.1f} s, from {dance_file}')
+        self.agent, self.robot = build_agent(self, self.clock)
 
     def wait_until_ready(self, stop: threading.Event) -> bool:
-        """Wait for the simulated robot: a cmd_vel listener, odometry, and a clock."""
+        """Wait until every Driver is connected, every Sensor has data, and time runs."""
         deadline = time.monotonic() + self.startup_timeout
         sim_time = self.get_parameter('use_sim_time').value
         while not stop.is_set() and time.monotonic() < deadline:
-            missing = []
-            if not self.driver.is_ready():
-                missing.append('a subscriber on cmd_vel')
-            if self.odom.read() is None:
-                missing.append('odometry')
+            missing = self.robot.not_ready()
             if sim_time and self.clock.now() == 0.0:
                 missing.append('/clock')
             if not missing:
@@ -127,18 +101,21 @@ class DanceNode(Node):
             self.destroy_client(client)
 
     def log_pose(self, prefix: str) -> None:
-        pose = self.odom.read()
-        if pose is not None:
-            self.get_logger().info(
-                f'{prefix} pose: x={pose.x:+.3f} m, y={pose.y:+.3f} m, yaw={pose.yaw:+.3f} rad')
+        for reading in self.agent.observe().observations.values():
+            if isinstance(reading, OdometryObservation):
+                self.get_logger().info(
+                    f'{prefix} pose: x={reading.x:+.3f} m, y={reading.y:+.3f} m, '
+                    f'yaw={reading.yaw:+.3f} rad')
+                return
 
-    def dance(self) -> ExecutionStatus:
+    def run_all(self) -> ExecutionStatus:
+        """Run the Agent ``runs`` times, resetting the world in between."""
         status = ExecutionStatus.SUCCEEDED
         for run in range(1, self.runs + 1):
             if run > 1:
                 self.reset_world()
             self.agent.reset()
-            self.get_logger().info(f'=== dance run {run}/{self.runs} ===')
+            self.get_logger().info(f'=== run {run}/{self.runs} ===')
             self.log_pose('start')
             report = self.agent.run()
             self.log_pose('end')
@@ -150,10 +127,11 @@ class DanceNode(Node):
         return status
 
 
-def main(args=None):
+def run(build_agent: BuildAgent, args=None) -> int:
+    """Start ROS, run the Agent that ``build_agent`` returns, and shut down cleanly."""
     # We handle signals ourselves so the robot is stopped before ROS shuts down.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    node = DanceNode()
+    node = AgentNode(build_agent)
     stop = threading.Event()
 
     def on_signal(signum, frame):
@@ -179,20 +157,16 @@ def main(args=None):
     status = ExecutionStatus.FAILED
     try:
         if node.wait_until_ready(stop):
-            status = node.dance()
+            status = node.run_all()
         elif stop.is_set():
             status = ExecutionStatus.CANCELLED
     finally:
         # Repeat the stop so it lands even if one message is dropped.
         for _ in range(5):
-            node.driver.stop()
+            node.robot.stop()
             time.sleep(0.05)
         executor.shutdown()
         spinner.join(timeout=2.0)  # the spin thread must be gone before teardown
         node.destroy_node()
         rclpy.shutdown()
     return 0 if status is ExecutionStatus.SUCCEEDED else 1
-
-
-if __name__ == '__main__':
-    sys.exit(main())

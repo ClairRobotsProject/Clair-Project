@@ -28,7 +28,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'dance_agent = clair_agent.nodes.dance_node:main',
+            'agent = clair_agent.main:main',
         ],
     },
 )

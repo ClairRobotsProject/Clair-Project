@@ -55,8 +55,10 @@ TurtleBot3 model in Gazebo Classic instead, run `scripts/install_dependencies.sh
 once and then `scripts/run_mvp.sh classic` (see [Simulators](#simulators)). Other
 arguments are passed to the launch, for example `scripts/run_mvp.sh headless:=true`.
 
-After each dance, `run_mvp.sh` asks whether to dance again: yes puts the robot back at
+After each run, `run_mvp.sh` asks whether to run again: yes puts the robot back at
 its start pose and repeats, no closes Gazebo. Ctrl-C stops the robot and closes Gazebo.
+Choose another Policy with `scripts/run_mvp.sh policy:=<name>` (the names are in
+[main.py](clair_agent/clair_agent/main.py)).
 
 The simulation's output goes to `logs/<simulator>_<date>.log`, not the terminal; the
 newest run is always `logs/latest.log`. To follow it live, run
@@ -79,17 +81,17 @@ colcon build --symlink-install
 
 # Terminal 1: Gazebo Fortress and the ROS 2 bridge, without the Agent
 source /opt/ros/humble/setup.bash && source install/setup.bash
-ros2 launch clair_agent tb3_dance_fortress.launch.py start_agent:=false
+ros2 launch clair_agent turtlebot3_fortress.launch.py start_agent:=false
 
-# Terminal 2: the dance Agent
+# Terminal 2: the Agent (the dance on the TurtleBot3 by default)
 source /opt/ros/humble/setup.bash && source install/setup.bash
-ros2 launch clair_agent dance.launch.py
+ros2 launch clair_agent agent.launch.py
 ```
 
 Or both in one command:
 
 ```bash
-ros2 launch clair_agent tb3_dance_fortress.launch.py
+ros2 launch clair_agent turtlebot3_fortress.launch.py
 ```
 
 Press Ctrl-C at any time; the Agent stops the robot before it exits.
@@ -98,11 +100,13 @@ Press Ctrl-C at any time; the Agent stops the robot before it exits.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
+| `robot` | `turtlebot3` | Robot to run on: a name from `ROBOTS` in `main.py` |
+| `policy` | `dance` | Policy to run: a name from `POLICIES` in `main.py` |
 | `model` | `$TURTLEBOT3_MODEL` or `burger` | `burger`, `waffle` or `waffle_pi`; sets the velocity limits |
-| `dance_file` | `config/dance.yaml` | Choreography to perform |
-| `runs` | `1` | Perform the dance this many times, resetting the robot's pose in between |
+| `dance_file` | `config/dance.yaml` | Choreography for the `dance` Policy |
+| `runs` | `1` | Run the Policy this many times, resetting the robot's pose in between |
 | `use_camera` | `false` | Attach the RGB camera Sensor (`waffle_pi`) |
-| `shutdown_when_done` | `false` | Close the simulation when the dance ends |
+| `shutdown_when_done` | `false` | Close the simulation when the Agent finishes |
 | `headless` | `false` | Fortress launch only: no Gazebo window |
 | `start_agent` | `true` | `false` starts only the simulation, without the Agent |
 
@@ -110,10 +114,11 @@ Press Ctrl-C at any time; the Agent stops the robot before it exits.
 
 | Launch file | Simulator | Robot model | Needs |
 | --- | --- | --- | --- |
-| `tb3_dance.launch.py` | Gazebo Classic 11 | Official ROBOTIS TurtleBot3 | `turtlebot3_gazebo` |
-| `tb3_dance_fortress.launch.py` | Gazebo Fortress | Stand-in with Burger wheel geometry | `ros_gz_sim`, `ros_gz_bridge` |
+| `turtlebot3_classic.launch.py` | Gazebo Classic 11 | Official ROBOTIS TurtleBot3 | `turtlebot3_gazebo` |
+| `turtlebot3_fortress.launch.py` | Gazebo Fortress | Stand-in with Burger wheel geometry | `ros_gz_sim`, `ros_gz_bridge` |
 
-Both expose `cmd_vel`, `odom` and `/clock`, so the Agent code is identical. The
+Both expose `cmd_vel`, `odom` and `/clock`, so the Agent code is identical.
+`agent.launch.py` starts only the Agent, for a simulation or robot that is already running. The
 Fortress stand-in ([worlds/dance_floor.sdf](clair_agent/worlds/dance_floor.sdf)) is
 a box on two wheels with the Burger's wheel radius and separation; it is not the
 ROBOTIS model.
@@ -123,6 +128,34 @@ zero its wheel odometry, so logged poses keep accumulating across runs.
 
 The Fortress window opens with a close-up camera on the robot. To change the view, edit `<camera_pose>` in `clair_agent/config/gui.config` (x y z roll pitch yaw).
 
+## Where the code lives
+
+```
+clair_agent/                the ROS 2 package (package.xml, setup.py)
+├── clair_agent/            the Python code
+│   ├── main.py             START HERE: robots and Policies by name; builds the Agent
+│   ├── core/               one abstract base class per concept, and the Agent loop
+│   ├── policies/           algorithms: choose the next Action
+│   ├── actions/            what a Policy can ask for (plain data)
+│   ├── skills/             how Actions are carried out, through Drivers
+│   ├── drivers/            the only code that commands the hardware
+│   ├── sensors/            read the robot and return Observations
+│   ├── observations/       what a Policy can see (plain data)
+│   ├── robots/             one file per robot: its Driver, Skills and Sensors
+│   └── ros/                ROS plumbing: the node that runs an Agent, clock, launch helpers
+├── config/                 dance.yaml (the choreography), gui.config (the Gazebo view)
+├── launch/                 agent, turtlebot3_classic and turtlebot3_fortress launch files
+├── worlds/                 the Gazebo Fortress world with the stand-in robot
+└── test/                   unit tests (no ROS needed, except test_ros_wiring.py)
+scripts/                    install, run, and the checks CI runs
+docs/                       the design document and the guide to extending the code
+```
+
+`core/`, `policies/`, `actions/`, `skills/` and `observations/` contain no ROS code; CI
+checks this. Every folder's `__init__.py` says what belongs in it and how to add one.
+
+**To add a Policy, Skill, Sensor or robot, follow [docs/extending.md](docs/extending.md).**
+
 ## How the dance maps onto the architecture
 
 ```
@@ -131,19 +164,20 @@ ScriptedDancePolicy --Action--> Agent --execute--> BaseMotionSkill --set_velocit
         +------Observation--------+<------ OdometrySensor / RGBCamera <---- odom, camera/image_raw
 ```
 
-| Architecture element | Class | File |
-| --- | --- | --- |
-| Agent | `Agent` | `clair_agent/core/agent.py` |
-| Policy | `Policy` → `ScriptedDancePolicy` | `core/policy.py`, `policies/dance_policy.py` |
-| Action | `Action` → `BaseMotionAction` → `DriveAction`, `RotateAction`, `ArcAction`, `StopAction` | `core/action.py`, `actions/base_motion.py` |
-| Skill | `Skill` → `BaseMotionSkill` | `core/skill.py`, `skills/base_motion_skill.py` |
-| Driver | `Driver` → `DifferentialDriveDriver` → `TurtleBot3Driver` | `core/driver.py`, `drivers/` |
-| Sensor | `Sensor` → `OdometrySensor`, `RGBCamera` | `core/sensor.py`, `sensors/ros_sensors.py` |
-| Observation | `Observation` → `OdometryObservation`, `RGBObservation` | `core/observation.py`, `sensors/observations.py` |
+| Concept | Abstract base | MVP class | File |
+| --- | --- | --- | --- |
+| Agent | — | `Agent` | `core/agent.py` |
+| Policy | `core/policy.py` | `ScriptedDancePolicy` | `policies/dance.py` |
+| Action | `core/action.py` | `DriveAction`, `RotateAction`, `ArcAction`, `StopAction` | `actions/base_motion.py` |
+| Skill | `core/skill.py` | `BaseMotionSkill` | `skills/base_motion.py` |
+| Driver | `core/driver.py`, family `drivers/differential_drive.py` | `TurtleBot3Driver` | `drivers/turtlebot3.py` |
+| Sensor | `core/sensor.py`, ROS helper `sensors/topic_sensor.py` | `OdometrySensor`, `RGBCamera` | `sensors/odometry.py`, `sensors/camera.py` |
+| Observation | `core/observation.py` | `OdometryObservation`, `RGBObservation` | `observations/odometry.py`, `observations/camera.py` |
+| Robot | `core/robot.py` | TurtleBot3 | `robots/turtlebot3.py` |
 
-`clair_agent/core`, the actions and the policy import no ROS code. Only
-`TurtleBot3Driver`, the ROS sensors and `nodes/dance_node.py` do, and
-`TurtleBot3Driver` is the only place that publishes `cmd_vel`.
+Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with a Policy,
+and `ros/node.py` runs the result. `TurtleBot3Driver` is the only code that publishes
+`cmd_vel`.
 
 Decisions taken where the design document left a choice open:
 
@@ -174,7 +208,9 @@ cd clair_agent && python3 -m pytest test        # no ROS or simulator needed
 
 The tests drive the Agent with a fake Driver and clock and cover the full
 Policy → Action → Skill → Driver path, velocity clamping, cancellation, repeat
-runs, failure reporting and choreography parsing.
+runs, failure reporting, choreography parsing and the Robot bundle.
+`test_ros_wiring.py` needs ROS: it checks that every robot and Policy listed in
+`main.py` builds, and runs in CI's ROS 2 build job (it is skipped without ROS).
 
 ## Development workflow
 

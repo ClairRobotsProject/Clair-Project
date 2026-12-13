@@ -174,13 +174,15 @@ def test_default_dance_file_is_valid_and_within_burger_limits():
         assert abs(action.angular) <= 2.84
 
 
-def test_policy_and_core_do_not_import_ros():
-    import clair_agent.core
-    import clair_agent.policies.dance_policy as dance_policy
+def test_ros_free_layers_do_not_mention_ros():
     import pathlib
-    sources = [pathlib.Path(dance_policy.__file__)]
-    sources += pathlib.Path(clair_agent.core.__file__).parent.glob('*.py')
+
+    import clair_agent
+    package = pathlib.Path(clair_agent.__file__).parent
+    sources = [path for folder in ('core', 'actions', 'observations', 'policies', 'skills')
+               for path in (package / folder).glob('*.py')]
+    assert sources
     for path in sources:
         text = path.read_text()
         for banned in ('rclpy', 'geometry_msgs', 'cmd_vel', 'gazebo'):
-            assert banned not in text, f'{path.name} mentions {banned}'
+            assert banned not in text, f'{path.parent.name}/{path.name} mentions {banned}'

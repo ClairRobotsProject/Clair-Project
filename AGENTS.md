@@ -75,8 +75,8 @@ and then into `develop`.
 ## What CI and the hooks check
 
 - `pre-commit run --all-files` is exactly what the CI lint job runs; green locally means green there.
-- `scripts/check_architecture.py`: `core/`, `actions/`, `policies/` and `skills/` must not import
-  ROS or Gazebo code; only a Driver (or the node wiring) may touch `cmd_vel`.
+- `scripts/check_architecture.py`: `core/`, `actions/`, `observations/`, `policies/` and `skills/`
+  must not import ROS or Gazebo code; only a Driver (or its robot file) may touch `cmd_vel`.
 - `scripts/check_commit_message.py`: the issue and story reference rule above.
 - Unit tests: `cd clair_agent && python3 -m pytest test` (no ROS needed).
 - `LICENSE` is excluded from all hooks on purpose; never edit it.

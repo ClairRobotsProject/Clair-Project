@@ -16,6 +16,7 @@ spec.loader.exec_module(rule)
 
 @pytest.mark.parametrize('message', [
     'Add the thing\n\nRefs #74 CI-1',
+    'Add the thing\n\nRefs #108 SPRINT-4',
     'Fix it. Closes #75, MVP-12',
     'Tweak\n\nSee #5 and [B3]',
     '#74 Fix thing CI-1',                      # a reference may start the subject

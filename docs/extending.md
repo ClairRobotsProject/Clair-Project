@@ -1,4 +1,4 @@
-# Adding a Policy, Skill, Sensor or robot
+# Adding an algorithm, Skill, Sensor or robot
 
 All code lives in `clair_agent/clair_agent/`. Three rules cover where everything goes:
 
@@ -6,12 +6,12 @@ All code lives in `clair_agent/clair_agent/`. Three rules cover where everything
    them to add something.
 2. **Every other folder holds the concrete ones of one kind**: Policies in `policies/`,
    Skills in `skills/`, and so on. Each folder's `__init__.py` says what belongs there.
-3. **`main.py` is where things get names.** It lists every robot and every Policy, and
+3. **`main.py` is where things get names.** It lists every robot and every algorithm, and
    builds the Agent from the two names you launch with.
 
 | I want to... | Write | In | Then |
 | --- | --- | --- | --- |
-| Run my algorithm | a `Policy` subclass | `policies/<name>.py` | add it to `POLICIES` in `main.py` |
+| Run my algorithm | a `State`, a `StateEstimator`, a `Planner` and a `Policy` | `states/`, `state_estimators/`, `planners/`, `policies/` | add it to `POLICIES` in `main.py` |
 | Ask the robot for something new | an `Action` dataclass | `actions/<kind>.py` | write a Skill that executes it |
 | Carry out an Action | a `Skill` subclass | `skills/<kind>.py` | give it to a robot in `robots/<robot>.py` |
 | Read a new sensor | a `Sensor` subclass and its `Observation` | `sensors/<name>.py`, `observations/<name>.py` | give it to a robot in `robots/<robot>.py` |
@@ -19,101 +19,132 @@ All code lives in `clair_agent/clair_agent/`. Three rules cover where everything
 | Command new hardware | a `Driver` subclass | `drivers/<robot>.py` | use it in `robots/<robot>.py` |
 | Support a new robot | a `build(node)` function | `robots/<robot>.py` | add it to `ROBOTS` in `main.py` |
 
-`core/`, `actions/`, `observations/`, `policies/` and `skills/` must not import ROS.
+`core/`, `states/`, `state_estimators/`, `planners/`, `policies/`, `actions/`,
+`observations/` and `skills/` must not import ROS.
 `scripts/check_architecture.py` checks this on every commit and in CI.
 
-## A Policy (your algorithm)
+## Your algorithm: State, StateEstimator, Planner, Policy
 
-A Policy is passive: it never reads Sensors itself. At every step (20 times a second by
-default) the Agent hands it the latest reading of every Sensor, and it returns the Action
-the robot should be doing now, or `None` when it is finished. To keep doing something,
-return the same Action again. The Agent never times anything, so **how long each Action
-lasts is the Policy's decision**: it reads the clock Sensor like any other Sensor. A Policy
-may only return Actions that one of the robot's Skills accepts; the Agent logs that list
-when it starts.
+An algorithm has four small parts. The Agent calls each of them; they never call each
+other. At every step (20 times a second by default):
+
+1. The **StateEstimator** turns the latest reading of every Sensor into a **State**.
+2. If the State satisfies the **goal**, the run ends as succeeded. A goal is a State too.
+3. The **Policy** gives the Action for that State. The same State always gives the same
+   Action.
+4. At the first step, and whenever the Policy returns `None` because it does not know the
+   State, the Agent asks the **Planner** for a new Policy, from the current State to the
+   goal. If the Planner has none either, the run fails.
+
+This one drives until odometry says the robot is 1 m from where it started:
 
 ```python
-# clair_agent/clair_agent/policies/drive_one_metre.py
+# clair_agent/clair_agent/states/distance.py
+from dataclasses import dataclass
+
+from clair_agent.core import State
+
+
+@dataclass(frozen=True)
+class DistanceState(State):
+    metres: float = 0.0
+
+    def satisfies(self, goal: 'DistanceState') -> bool:
+        return self.metres >= goal.metres     # further than the goal is fine too
+```
+
+```python
+# clair_agent/clair_agent/state_estimators/distance.py
 import math
-from typing import Optional
 
-from clair_agent.actions import DriveAction, StopAction
-from clair_agent.core import Action, CompositeObservation, Policy
+from clair_agent.core import CompositeObservation, StateEstimator
+from clair_agent.observations import OdometryObservation
+from clair_agent.states.distance import DistanceState
 
 
-class DriveOneMetrePolicy(Policy):
-    """Drive straight until odometry says the robot is 1 m from where it started."""
+class DistanceEstimator(StateEstimator):
 
-    def get_action(self, observation: CompositeObservation) -> Optional[Action]:
-        odom = observation.get('odom')        # an OdometryObservation, or None
-        if odom is None:
-            return StopAction()               # no odometry yet: wait
-        if math.hypot(odom.x, odom.y) >= 1.0:
-            return None                       # done: the run ends as succeeded
-        return DriveAction(linear=0.15)
+    def estimate(self, observation: CompositeObservation) -> DistanceState:
+        odom = observation.find(OdometryObservation)
+        return DistanceState(metres=math.hypot(odom.x, odom.y))
 ```
 
-A Policy that works by time reads the clock instead. This one drives for 2 seconds,
-turns for 1, and finishes:
-
 ```python
-# clair_agent/clair_agent/policies/drive_then_turn.py
-from typing import Optional
-
-from clair_agent.actions import DriveAction, RotateAction
-from clair_agent.core import Action, CompositeObservation, Policy
-from clair_agent.observations import ClockObservation
+# clair_agent/clair_agent/policies/drive_forward.py
+from clair_agent.actions import DriveAction
+from clair_agent.core import Policy
+from clair_agent.states.distance import DistanceState
 
 
-class DriveThenTurnPolicy(Policy):
+class DriveForwardPolicy(Policy):
 
-    def __init__(self):
-        self.reset()
-
-    def reset(self) -> None:
-        self.start = None                     # clock time of the first step
-
-    def get_action(self, observation: CompositeObservation) -> Optional[Action]:
-        now = observation.find(ClockObservation).time
-        if self.start is None:
-            self.start = now
-        elapsed = now - self.start
-        if elapsed < 2.0:
-            return DriveAction(linear=0.15)
-        if elapsed < 3.0:
-            return RotateAction(angular=1.0)
-        return None
+    def get_action(self, state: DistanceState) -> DriveAction:
+        return DriveAction(linear=0.15)       # right in every State before the goal
 ```
 
-`observation.find(ClockObservation)` finds the clock whatever the robot calls it. The
-dance (`policies/dance.py`) works the same way, with its steps and durations read from
-`config/dance.yaml`. Times are as precise as one step: raise `control_rate_hz` for finer
-timing.
+```python
+# clair_agent/clair_agent/planners/drive_forward.py
+from clair_agent.core import Planner
+from clair_agent.policies.drive_forward import DriveForwardPolicy
+from clair_agent.states.distance import DistanceState
 
-Give it a name in `main.py`:
+
+class DriveForwardPlanner(Planner):
+
+    def get_policy(self, state: DistanceState, goal: DistanceState) -> DriveForwardPolicy:
+        return DriveForwardPolicy()
+```
+
+Give it a name in `main.py`, with its goal:
 
 ```python
-from clair_agent.policies.drive_one_metre import DriveOneMetrePolicy
+from clair_agent.planners.drive_forward import DriveForwardPlanner
+from clair_agent.state_estimators.distance import DistanceEstimator
+from clair_agent.states.distance import DistanceState
+
+
+def drive_one_metre(node: Node) -> Algorithm:
+    return DistanceEstimator(), DriveForwardPlanner(), DistanceState(metres=1.0)
+
 
 POLICIES = {
     'dance': dance,
-    'drive_one_metre': lambda node: DriveOneMetrePolicy(),
+    'drive_one_metre': drive_one_metre,
 }
 ```
 
 Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
 
-- What you can read: `observation.get('<sensor name>')`, or `observation.find(<type>)`.
+- What an estimator can read: `observation.get('<sensor name>')`, or
+  `observation.find(<type>)`, which finds a reading whatever the robot calls its Sensor.
   The TurtleBot3 has `'clock'`
   (a `ClockObservation`: `time` in seconds), `'odom'` (an `OdometryObservation`: `x`, `y`,
   `yaw`, `linear`, `angular`) and, with `use_camera:=true`, `'rgb_camera'` (an
   `RGBObservation` holding a height × width × 3 image).
-- What you can return: an Action from `actions/`. Speeds are capped at the robot's limits
-  by its Driver.
-- If your Policy needs settings, write a small function like `dance()` in `main.py` that
-  reads them with `node.declare_parameter(...)`, and list that function instead.
-- Do not import ROS, and do not write the words `cmd_vel`, `Twist` or `publish` in a
-  Policy file; the architecture check rejects them.
+- What a Policy can return: an Action that one of the robot's Skills accepts; the Agent
+  logs that list when it starts. Speeds are capped at the robot's limits by its Driver.
+- To do something for a set time, let the estimator read the clock. The dance does this:
+  `state_estimators/dance.py` counts the finished moves, with the durations from
+  `config/dance.yaml`, and `policies/dance.py` maps that number to a move. Times are as
+  precise as one step: raise `control_rate_hz` for finer timing.
+- If your algorithm needs settings, read them in its function in `main.py` with
+  `node.declare_parameter(...)`, as `dance()` does.
+- Do not import ROS in these files, and do not write the words `cmd_vel`, `Twist` or
+  `publish` in a Policy file; the architecture check rejects them.
+
+### Using a PDDL solver
+
+`Planner` asks the question a PDDL solver answers: the State is the initial state, the
+goal is the goal, and the plan comes back as a Policy.
+
+- **State:** the set of facts that are true. The goal is a State that names only the facts
+  you care about, so `satisfies` returns `goal.facts <= self.facts`.
+- **Planner:** give the solver `state` and `goal`. Follow the plan from `state`, and store
+  the Action for each State you pass through in a dictionary.
+- **Policy:** look the State up in that dictionary with `.get(state)`. A State that is not
+  in the plan gives `None`, so the Agent plans again from where the robot really is.
+
+The Agent waits for the Planner and stops the robot while it plans.
 
 ## An Action and the Skill that carries it out
 
@@ -167,8 +198,8 @@ class GripperSkill(Skill):
         super().stop()
 ```
 
-To close the gripper and give it a second, a Policy returns `GripAction(close=True)` at
-every step until its clock reading is one second past when it started, then moves on.
+To close the gripper and give it a second, let the State change one second after the
+gripper started to close; until then the Policy keeps returning `GripAction(close=True)`.
 
 - `start`, `status` and `update` must return quickly; the Agent waits for them.
 - `start` is called once per Action, so it is the place to send a goal ("move to this
@@ -247,14 +278,14 @@ class BatterySensor(TopicSensor):
                                   percentage=msg.percentage)
 ```
 
-Add it to a robot's `build()` (next section). Policies then read it with
+Add it to a robot's `build()` (next section). StateEstimators then read it with
 `observation.get('battery')`. The Agent waits until **every** Sensor has data before it
 starts, so only attach Sensors whose topic the robot or simulation really publishes.
 
 ### The clock is a Sensor too
 
 A clock is an ordinary Sensor that reports the time as a `ClockObservation`. Nothing in the
-framework reads it; Policies that care about time do. Two come with the code:
+framework reads it; StateEstimators that care about time do. Two come with the code:
 `RosClockSensor` (simulation time under Gazebo, ROS time otherwise) and `WallClockSensor`
 (the computer's clock). Another time source, such as a real-time clock chip, subclasses
 `ClockSensor` (`sensors/clock.py`) and implements one method:
@@ -318,9 +349,9 @@ run on simulation time; on real hardware, use
 `ros2 run clair_agent agent --ros-args -p robot:=my_robot -p policy:=dance` instead.
 
 A wheeled base that accepts ROS velocity commands can reuse the Skills in
-`skills/base_motion.py`, every existing base-motion Action and every Policy written for
-the TurtleBot3. A different kind of robot, such as an arm, needs its own Actions and
-Skills, and Policies written for it.
+`skills/base_motion.py`, every existing base-motion Action and every algorithm written
+for the TurtleBot3. A different kind of robot, such as an arm, needs its own Actions and
+Skills, and algorithms written for it.
 
 ## Before you commit
 
@@ -329,6 +360,6 @@ cd clair_agent && python3 -m pytest test      # no ROS needed
 cd .. && pre-commit run --all-files           # lint and the architecture check
 ```
 
-Test a new Policy or Skill without ROS by running it on a fake robot: `FakeDriver` and
+Test a new algorithm or Skill without ROS by running it on a fake robot: `FakeDriver` and
 `FakeClock` (a clock Sensor whose time moves only when the test moves it) in
 `clair_agent/test/test_architecture.py` show how.

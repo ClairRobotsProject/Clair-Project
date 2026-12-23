@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the ROS-free core: Policy -> Action -> Skill -> Driver."""
+"""Unit tests for the ROS-free core: State -> Policy -> Action -> Skill -> Driver."""
 
 import os
 from dataclasses import dataclass
@@ -11,12 +11,18 @@ import pytest
 from clair_agent.actions import (
     ArcAction, DriveAction, RotateAction, StopAction)
 from clair_agent.core import (
-    Action, Agent, CompositeObservation, ExecutionStatus, Policy, Skill, SkillStatus)
+    Action, Agent, CompositeObservation, ExecutionStatus, Planner, Policy, Skill, SkillStatus,
+    State, StateEstimator)
 from clair_agent.drivers import DifferentialDriveDriver
-from clair_agent.policies import DanceStep, ScriptedDancePolicy, parse_choreography
+from clair_agent.observations import ClockObservation
+from clair_agent.planners import DancePlanner
+from clair_agent.policies import (
+    DanceStep, ScriptedDancePolicy, load_choreography, parse_choreography)
 from clair_agent.sensors.clock import ClockSensor
 from clair_agent.skills import (
     DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
+from clair_agent.state_estimators import DanceStateEstimator
+from clair_agent.states import DanceState
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
 
@@ -87,97 +93,150 @@ def base_skills(driver):
             DriveArcSkill(driver), StandStillSkill(driver)]
 
 
-class Scripted(Policy):
-    """Returns the given Actions, one per step, then None."""
+@dataclass(frozen=True)
+class Facts(State):
+    """A State as in PDDL: the facts that are true. A goal names only some of them."""
 
-    def __init__(self, *actions):
-        self.plan = list(actions)
+    facts: frozenset = frozenset()
 
-    def get_action(self, observation):
-        return self.plan.pop(0) if self.plan else None
+    def satisfies(self, goal):
+        return goal.facts <= self.facts
 
 
-def make_agent(steps, step_seconds=0.1, driver=None):
+def facts(*names):
+    return Facts(frozenset(names))
+
+
+class Replay(StateEstimator):
+    """Reports the given States, one per step, and keeps reporting the last one."""
+
+    def __init__(self, *states):
+        self.states = list(states)
+
+    def estimate(self, observation):
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+
+class Table(Policy):
+    """A Policy written as a table: State -> Action."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def get_action(self, state):
+        return self.table.get(state)
+
+
+class PlannerWith(Planner):
+    """Hands out the given Policies in order and remembers what it was asked."""
+
+    def __init__(self, *policies):
+        self.policies = list(policies)
+        self.asked = []
+
+    def get_policy(self, state, goal):
+        self.asked.append((state, goal))
+        return self.policies.pop(0)
+
+
+def run_script(actions, skills, pace=lambda: None):
+    """Run the given Actions, one per step, and return the report."""
+    states = [facts(i) for i in range(len(actions) + 1)]
+    policy = Table(dict(zip(states, actions)))
+    agent = Agent(Replay(*states), PlannerWith(policy), skills)
+    return agent.run(states[-1], pace)
+
+
+class Dance:
     """The dance on a fake robot; each Agent step moves the fake clock forward."""
-    clock = FakeClock()
-    driver = driver or FakeDriver()
-    agent = Agent(ScriptedDancePolicy(steps), base_skills(driver), [clock])
-    return agent, driver, clock, (lambda: clock.advance(step_seconds))
+
+    def __init__(self, steps, step_seconds=0.1, driver=None):
+        self.clock = FakeClock()
+        self.driver = driver or FakeDriver()
+        self.step_seconds = step_seconds
+        self.goal = DanceState(moves_done=len(steps))
+        self.agent = Agent(DanceStateEstimator([s.duration for s in steps]),
+                           DancePlanner(steps), base_skills(self.driver), [self.clock])
+
+    def pace(self):
+        self.clock.advance(self.step_seconds)
+
+    def run(self, pace=None):
+        return self.agent.run(self.goal, pace or self.pace)
 
 
 def test_dance_runs_every_step_through_the_driver_and_stops():
     steps = [DanceStep(DriveAction(linear=0.1), 1.0),
              DanceStep(RotateAction(angular=1.0), 0.5),
              DanceStep(StopAction(), 0.2)]
-    agent, driver, clock, pace = make_agent(steps)
+    dance = Dance(steps)
 
-    report = agent.run(pace)
+    report = dance.run()
 
     assert report.ok
+    assert report.message == 'goal reached after 3 actions'
     assert report.actions == [s.action for s in steps]
-    assert clock.t == pytest.approx(1.7)
-    assert (0.1, 0.0) in driver.commands and (0.0, 1.0) in driver.commands
-    assert driver.commands[-1] == (0.0, 0.0)
+    assert dance.clock.t == pytest.approx(1.7)
+    assert (0.1, 0.0) in dance.driver.commands and (0.0, 1.0) in dance.driver.commands
+    assert dance.driver.commands[-1] == (0.0, 0.0)
 
 
-def test_the_policy_holds_each_move_for_its_duration_on_the_clock():
-    agent, driver, clock, pace = make_agent(
-        [DanceStep(DriveAction(linear=0.1), 1.0)], step_seconds=0.25)  # exact in binary
+def test_each_move_lasts_its_duration_on_the_clock():
+    dance = Dance([DanceStep(DriveAction(linear=0.1), 1.0)], step_seconds=0.25)  # exact in binary
 
-    assert agent.run(pace).ok
-    assert clock.t == pytest.approx(1.0)
-    assert driver.commands[:4] == [(0.1, 0.0)] * 4
-    assert set(driver.commands[4:]) == {(0.0, 0.0)}
+    assert dance.run().ok
+    assert dance.clock.t == pytest.approx(1.0)
+    assert dance.driver.commands[:4] == [(0.1, 0.0)] * 4
+    assert set(dance.driver.commands[4:]) == {(0.0, 0.0)}
 
 
 @pytest.mark.parametrize('step_seconds', [0.01, 0.05, 0.1])
 def test_timing_follows_the_clock_not_how_often_the_agent_steps(step_seconds):
     steps = [DanceStep(DriveAction(linear=0.1), 1.0), DanceStep(StopAction(), 0.5)]
-    agent, _, clock, pace = make_agent(steps, step_seconds)
-    report = agent.run(pace)
+    dance = Dance(steps, step_seconds)
+    report = dance.run()
     assert report.ok
-    assert clock.t == pytest.approx(1.5, abs=step_seconds)
+    assert dance.clock.t == pytest.approx(1.5, abs=step_seconds)
     assert report.steps == pytest.approx(1.5 / step_seconds, abs=2)
 
 
 def test_driver_clamps_to_robot_limits():
-    agent, driver, _, pace = make_agent([DanceStep(ArcAction(linear=5.0, angular=-9.0), 0.1)])
-    agent.run(pace)
-    assert driver.commands[0] == (0.22, -2.84)
+    dance = Dance([DanceStep(ArcAction(linear=5.0, angular=-9.0), 0.1)])
+    dance.run()
+    assert dance.driver.commands[0] == (0.22, -2.84)
 
 
 def test_cancel_stops_the_robot_and_skips_remaining_steps():
     steps = [DanceStep(DriveAction(linear=0.1), 10.0),
              DanceStep(RotateAction(angular=1.0), 10.0)]
-    agent, driver, clock, _ = make_agent(steps)
+    dance = Dance(steps)
 
     def pace_then_cancel():
-        clock.advance(0.1)
-        if clock.t >= 1.0:
-            agent.cancel()
+        dance.pace()
+        if dance.clock.t >= 1.0:
+            dance.agent.cancel()
 
-    report = agent.run(pace_then_cancel)
+    report = dance.run(pace_then_cancel)
 
     assert report.status is ExecutionStatus.CANCELLED
     assert len(report.actions) == 1
-    assert clock.t < 2.0
-    assert driver.commands[-1] == (0.0, 0.0)
-    assert (0.0, 1.0) not in driver.commands
+    assert dance.clock.t < 2.0
+    assert dance.driver.commands[-1] == (0.0, 0.0)
+    assert (0.0, 1.0) not in dance.driver.commands
 
 
 def test_agent_can_run_again_after_reset():
-    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 0.3)])
-    first = agent.run(pace)
-    agent.reset()
-    second = agent.run(pace)
+    dance = Dance([DanceStep(DriveAction(linear=0.1), 0.3)])
+    first = dance.run()
+    dance.agent.reset()
+    second = dance.run()
     assert first.ok and second.ok
     assert len(first.actions) == len(second.actions) == 1
 
 
 def test_action_without_a_skill_fails_and_stops():
     driver = FakeDriver()
-    agent = Agent(Scripted(Wave()), base_skills(driver))
-    report = agent.run(lambda: None)
+    report = run_script([Wave()], base_skills(driver))
 
     assert report.status is ExecutionStatus.FAILED
     assert 'no skill can execute Wave' in report.message
@@ -192,9 +251,7 @@ def test_driver_error_is_reported_as_failure():
                 raise RuntimeError('link down')
             super().set_velocity(linear, angular)
 
-    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 1.0)],
-                                   driver=BrokenDriver())
-    report = agent.run(pace)
+    report = Dance([DanceStep(DriveAction(linear=0.1), 1.0)], driver=BrokenDriver()).run()
     assert report.status is ExecutionStatus.FAILED
     assert 'link down' in report.message
 
@@ -204,55 +261,37 @@ def test_a_driver_that_cannot_even_stop_is_reported_not_raised():
         def set_velocity(self, linear, angular):
             raise RuntimeError('link down')
 
-    agent, _, _, pace = make_agent([DanceStep(DriveAction(linear=0.1), 1.0)],
-                                   driver=DeadDriver())
-    report = agent.run(pace)
+    report = Dance([DanceStep(DriveAction(linear=0.1), 1.0)], driver=DeadDriver()).run()
     assert report.status is ExecutionStatus.FAILED
     assert 'link down' in report.message
 
 
 def test_the_agent_needs_no_clock_but_the_dance_does():
-    agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
-                  base_skills(FakeDriver()))
+    dance = Dance([DanceStep(StopAction(), 1.0)])
+    dance.agent.sensors = []
     with pytest.raises(RuntimeError, match='needs a clock Sensor'):
-        agent.run(lambda: None)
+        dance.run()
 
 
-def test_a_policy_times_itself_by_reading_the_clock():
-    class DriveThenTurn(Policy):
-        def __init__(self):
-            self.start = None
-
-        def get_action(self, observation):
-            now = observation.get('clock').time
-            if self.start is None:
-                self.start = now
-            if now - self.start < 2.0:
-                return DriveAction(linear=0.15)
-            if now - self.start < 3.0:
-                return RotateAction(angular=1.0)
-            return None
-
-    clock, driver = FakeClock(), FakeDriver()
-    agent = Agent(DriveThenTurn(), base_skills(driver), [clock])
-    report = agent.run(lambda: clock.advance(0.5))
-    assert report.ok
+def test_moving_from_one_base_skill_to_another_stops_the_first():
+    dance = Dance([DanceStep(DriveAction(linear=0.15), 2.0),
+                   DanceStep(RotateAction(angular=1.0), 1.0)], step_seconds=0.5)
+    assert dance.run().ok
     # Driving and turning are two Skills, so the first is stopped before the second starts.
-    assert driver.commands[:7] == [(0.15, 0.0)] * 4 + [(0.0, 0.0)] + [(0.0, 1.0)] * 2
-    assert clock.t == pytest.approx(3.0)
+    assert dance.driver.commands[:7] == [(0.15, 0.0)] * 4 + [(0.0, 0.0)] + [(0.0, 1.0)] * 2
+    assert dance.clock.t == pytest.approx(3.0)
 
 
 def test_moving_to_another_skill_stops_the_previous_one():
     base, wave = FakeDriver(), WaveSkill()
-    policy = Scripted(DriveAction(linear=0.1), Wave())
-    Agent(policy, [DriveStraightSkill(base), wave]).run(lambda: None)
+    run_script([DriveAction(linear=0.1), Wave()], [DriveStraightSkill(base), wave])
     assert base.commands[:2] == [(0.1, 0.0), (0.0, 0.0)]  # stopped before the wave
     assert wave.started == [Wave()]
 
 
 def test_a_skill_is_started_once_while_the_policy_keeps_its_action():
     wave = WaveSkill(checks=2)
-    report = Agent(Scripted(*[Wave()] * 5), [wave]).run(lambda: None)
+    report = run_script([Wave()] * 5, [wave])
     assert report.ok
     assert wave.started == [Wave()]
     assert wave.updates == 2  # no more updates once it has succeeded
@@ -260,13 +299,13 @@ def test_a_skill_is_started_once_while_the_policy_keeps_its_action():
 
 def test_a_new_action_of_the_same_skill_starts_it_again():
     wave = WaveSkill()
-    Agent(Scripted(Wave(times=1), Wave(times=2)), [wave]).run(lambda: None)
+    run_script([Wave(times=1), Wave(times=2)], [wave])
     assert wave.started == [Wave(times=1), Wave(times=2)]
 
 
 def test_a_skill_that_fails_while_running_ends_the_run():
     wave = WaveSkill(checks=2, outcome=SkillStatus.FAILED)
-    report = Agent(Scripted(*[Wave()] * 5), [wave]).run(lambda: None)
+    report = run_script([Wave()] * 5, [wave])
     assert report.status is ExecutionStatus.FAILED
     assert 'wave failed' in report.message and 'Wave' in report.message
     assert report.steps == 3
@@ -281,9 +320,9 @@ def test_a_skill_that_fails_while_running_ends_the_run():
 ])
 def test_each_thing_the_base_can_do_is_its_own_skill(action, skill_name):
     driver = FakeDriver()
-    agent = Agent(Scripted(action), base_skills(driver))
-    assert [s.name for s in agent.skills if s.can_execute(action)] == [skill_name]
-    assert agent.run(lambda: None).ok
+    skills = base_skills(driver)
+    assert [s.name for s in skills if s.can_execute(action)] == [skill_name]
+    assert run_script([action], skills).ok
     assert driver.commands[0] == (action.linear, action.angular)
 
 
@@ -300,10 +339,88 @@ def test_base_motion_resends_its_velocity_until_it_is_stopped():
 
 
 def test_the_skills_decide_which_actions_a_policy_may_use():
-    agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
-                  [*base_skills(FakeDriver()), WaveSkill()])
+    agent = Agent(Replay(facts()), PlannerWith(), [*base_skills(FakeDriver()), WaveSkill()])
     assert agent.available_actions == [
         DriveAction, RotateAction, ArcAction, StopAction, Wave]
+
+
+AT_A, AT_B, LOST = facts('at a'), facts('at b'), facts('lost')
+DRIVE, TURN = DriveAction(linear=0.1), RotateAction(angular=1.0)
+
+
+def test_the_planner_is_asked_once_while_the_policy_knows_every_state():
+    planner = PlannerWith(Table({AT_A: DRIVE}))
+    report = Agent(Replay(AT_A, AT_A, AT_A, AT_B), planner,
+                   base_skills(FakeDriver())).run(AT_B, lambda: None)
+    assert report.ok
+    assert planner.asked == [(AT_A, AT_B)]
+
+
+def test_a_state_the_policy_does_not_know_makes_the_agent_plan_again_from_there():
+    driver = FakeDriver()
+    planner = PlannerWith(Table({AT_A: DRIVE}), Table({LOST: TURN, AT_A: DRIVE}))
+    report = Agent(Replay(AT_A, LOST, AT_A, AT_B), planner,
+                   base_skills(driver)).run(AT_B, lambda: None)
+    assert report.ok
+    assert report.actions == [DRIVE, TURN, DRIVE]
+    assert planner.asked == [(AT_A, AT_B), (LOST, AT_B)]
+
+
+def test_the_robot_is_stopped_while_a_new_plan_is_made():
+    driver = FakeDriver()
+
+    class SlowPlanner(PlannerWith):
+        def get_policy(self, state, goal):
+            self.last_command = driver.commands[-1] if driver.commands else None
+            return super().get_policy(state, goal)
+
+    planner = SlowPlanner(Table({AT_A: DRIVE}), Table({LOST: DRIVE}))
+    report = Agent(Replay(AT_A, LOST, AT_B), planner,
+                   base_skills(driver)).run(AT_B, lambda: None)
+    assert report.ok
+    assert planner.last_command == (0.0, 0.0)
+    assert report.actions == [DRIVE, DRIVE]  # started again, though it is the same Action
+
+
+@pytest.mark.parametrize('answer', [None, Table({})])
+def test_the_run_fails_when_the_planner_has_no_way_to_the_goal(answer):
+    planner = PlannerWith(answer)
+    report = Agent(Replay(AT_A), planner, base_skills(FakeDriver())).run(AT_B, lambda: None)
+    assert report.status is ExecutionStatus.FAILED
+    assert 'found no way' in report.message
+    assert len(planner.asked) == 1  # asked once, not forever
+
+
+def test_a_goal_that_is_already_reached_needs_no_plan():
+    planner = PlannerWith()
+    more_than_the_goal = facts('at b', 'holding cup')
+    report = Agent(Replay(more_than_the_goal), planner,
+                   base_skills(FakeDriver())).run(AT_B, lambda: None)
+    assert report.ok and report.actions == [] and planner.asked == []
+
+
+def test_a_goal_is_a_state_and_may_name_only_part_of_it():
+    assert facts('at b', 'holding cup').satisfies(facts('at b'))
+    assert not facts('at b').satisfies(facts('at b', 'holding cup'))
+    assert DanceState(moves_done=2).satisfies(DanceState(moves_done=2))
+    assert not DanceState(moves_done=1).satisfies(DanceState(moves_done=2))
+
+
+def test_the_dance_is_split_into_estimator_and_policy():
+    estimator = DanceStateEstimator([1.0, 0.5])
+    policy = ScriptedDancePolicy([DanceStep(DRIVE, 1.0), DanceStep(TURN, 0.5)])
+
+    def at(seconds):
+        return estimator.estimate(CompositeObservation(
+            observations={'clock': ClockObservation(stamp=seconds)}))
+
+    # The step at 11.2 is late, but the second move still ends on schedule, at 11.5.
+    assert [at(t).moves_done for t in (10.0, 10.9, 11.2, 11.5)] == [0, 0, 1, 2]
+    assert policy.get_action(DanceState(0)) == DRIVE
+    assert policy.get_action(DanceState(1)) == TURN
+    assert policy.get_action(DanceState(2)) is None
+    estimator.reset()
+    assert at(20.0) == DanceState(moves_done=0)
 
 
 def test_a_skill_must_list_the_actions_it_accepts():
@@ -346,9 +463,9 @@ def test_choreography_parsing_rejects_bad_input(bad):
 
 
 def test_default_dance_file_is_valid_and_within_burger_limits():
-    policy = ScriptedDancePolicy.from_yaml(DANCE_YAML)
-    assert len(policy) > 0
-    for step in policy.steps:
+    steps = load_choreography(DANCE_YAML)
+    assert steps
+    for step in steps:
         assert abs(step.action.linear) <= 0.22
         assert abs(step.action.angular) <= 2.84
 
@@ -358,8 +475,9 @@ def test_ros_free_layers_do_not_mention_ros():
 
     import clair_agent
     package = pathlib.Path(clair_agent.__file__).parent
-    sources = [path for folder in ('core', 'actions', 'observations', 'policies', 'skills')
-               for path in (package / folder).glob('*.py')]
+    folders = ('core', 'states', 'state_estimators', 'planners', 'policies', 'actions',
+               'observations', 'skills')
+    sources = [path for folder in folders for path in (package / folder).glob('*.py')]
     sources += [package / 'sensors' / 'clock.py', package / 'sensors' / 'wall_clock.py']
     assert sources
     for path in sources:

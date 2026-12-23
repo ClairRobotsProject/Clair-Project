@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Agent: coordinates sensing, policy evaluation, and skill execution."""
+"""Agent: coordinates sensing, state estimation, planning, and skill execution."""
 
 import logging
 import threading
@@ -10,9 +10,12 @@ from typing import Callable, List, Optional, Sequence, Type
 
 from .action import Action
 from .observation import CompositeObservation
+from .planner import Planner
 from .policy import Policy
 from .sensor import Sensor
 from .skill import ExecutionStatus, Skill, SkillStatus
+from .state import State
+from .state_estimator import StateEstimator
 
 
 @dataclass
@@ -20,7 +23,7 @@ class RunReport:
     status: ExecutionStatus
     message: str = ''
     actions: List[Action] = field(default_factory=list)  # each new Action, in order
-    steps: int = 0                                        # times the Policy was asked
+    steps: int = 0                                        # times the State was estimated
 
     @property
     def ok(self) -> bool:
@@ -28,21 +31,28 @@ class RunReport:
 
 
 class Agent:
-    """Runs the control cycle, one step at a time: observe -> Policy -> Skill.
+    """Runs the control cycle, one step at a time:
+    observe -> StateEstimator -> Planner, only when needed -> Policy -> Skill.
 
-    At every step the Agent reads every Sensor, asks the Policy for an Action, and
-    starts the Skill that accepts it. While the Policy keeps returning the same Action,
-    the Skill keeps running and is not started again. The Agent never reads a clock
-    and never times anything: a Policy that cares about time reads the robot's
-    clock Sensor like any other Sensor and decides when to change its Action.
+    At every step the Agent reads every Sensor and asks the StateEstimator for the State.
+    The run ends when the State satisfies the goal. Otherwise the Agent asks the Policy
+    for the State's Action and starts the Skill that accepts it. While the Policy keeps
+    returning the same Action, the Skill keeps running and is not started again.
+
+    The Planner is asked for a Policy at the first step, and again whenever the Policy
+    does not know the State. The robot is stopped while a new plan is made.
+
+    The parts never call each other, and the Agent never reads a clock and never times
+    anything: a problem that depends on time has it in its State.
 
     When the Policy moves to an Action of a different Skill, the previous Skill is
     stopped. When a run ends, however it ends, every Skill is stopped.
     """
 
-    def __init__(self, policy: Policy, skills: Sequence[Skill],
-                 sensors: Sequence[Sensor] = (), logger=None):
-        self.policy = policy
+    def __init__(self, estimator: StateEstimator, planner: Planner,
+                 skills: Sequence[Skill], sensors: Sequence[Sensor] = (), logger=None):
+        self.estimator = estimator
+        self.planner = planner
         self.skills = list(skills)
         self.sensors = list(sensors)
         self.log = logger or logging.getLogger('clair_agent')
@@ -71,24 +81,39 @@ class Agent:
 
     def reset(self) -> None:
         self._cancel.clear()
-        self.policy.reset()
+        self.estimator.reset()
 
-    def run(self, pace: Callable[[], None]) -> RunReport:
-        """Step until the Policy returns None, an Action fails, or ``cancel()`` is called.
+    def run(self, goal: State, pace: Callable[[], None]) -> RunReport:
+        """Step until ``goal`` is reached, there is no way to it, an Action fails, or
+        ``cancel()`` is called.
 
-        ``pace`` is called after every step and sets how often the Policy is asked;
+        ``pace`` is called after every step and sets how often the Agent steps;
         the ROS node passes one that sleeps 1/20 s. Tests pass one that moves a fake
         clock forward.
         """
         report = RunReport(ExecutionStatus.SUCCEEDED)
+        policy: Optional[Policy] = None
         active: Optional[Skill] = None
         current: Optional[Action] = None
         try:
             while not self._cancel.is_set():
-                action = self.policy.get_action(self.observe())
+                state = self.estimator.estimate(self.observe())
                 report.steps += 1
+                if state.satisfies(goal):
+                    report.message = f'goal reached after {len(report.actions)} actions'
+                    break
+                action = None if policy is None else policy.get_action(state)
+                if action is None:  # the first step, or a State the Policy does not know
+                    if active is not None:
+                        self._stop(active)
+                        active = current = None
+                    self.log.info(f'planning from {state} to {goal}')
+                    policy = self.planner.get_policy(state, goal)
+                    action = None if policy is None else policy.get_action(state)
                 if action is None:
-                    report.message = f'policy finished after {len(report.actions)} actions'
+                    report.status = ExecutionStatus.FAILED
+                    report.message = f'the planner found no way from {state} to {goal}'
+                    self.log.error(report.message)
                     break
                 skill = self.skill_for(action)
                 if skill is None:

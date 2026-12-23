@@ -15,7 +15,7 @@ rclpy = pytest.importorskip('rclpy')
 from rclpy.parameter import Parameter  # noqa: E402
 
 from clair_agent import main  # noqa: E402
-from clair_agent.core import Agent, Robot  # noqa: E402
+from clair_agent.core import Agent, Robot, State  # noqa: E402
 from clair_agent.sensors.clock import ClockSensor  # noqa: E402
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
@@ -43,8 +43,9 @@ def make_node():
 @pytest.mark.parametrize('policy_name', sorted(main.POLICIES))
 def test_every_listed_robot_and_policy_builds(make_node, robot_name, policy_name):
     node = make_node(robot=robot_name, policy=policy_name)
-    agent, robot = main.build_agent(node)
+    agent, robot, goal = main.build_agent(node)
     assert isinstance(agent, Agent) and isinstance(robot, Robot)
+    assert isinstance(goal, State)
     assert robot.skills and agent.skills == robot.skills
     assert any(isinstance(s, ClockSensor) for s in robot.sensors)
     assert agent.available_actions

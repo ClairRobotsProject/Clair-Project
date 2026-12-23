@@ -4,7 +4,7 @@
 """ClockSensor: a Sensor that reports the robot's time. No ROS.
 
 Any time source can be one: simulation time, a real-time clock chip, the
-computer's own clock. Policies that need time read it like any other Sensor.
+computer's own clock. StateEstimators that need time read it like any other Sensor.
 """
 
 from abc import abstractmethod

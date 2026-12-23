@@ -15,13 +15,35 @@ The whiteboard identifies two demonstrations, in this order:
 
 ## 2. UML class diagram
 
-This diagram captures the main relationships on the board. Method signatures are normalized for readability. The board shows one Agent aggregating multiple Skills and Sensors; the single active Policy and the Skill-to-Driver multiplicity below are interpretations to confirm.
+This diagram captures the main relationships on the board. Method signatures are normalized for readability. The board shows one Agent aggregating multiple Skills and Sensors; they now reach the Agent inside a Robot. The single active Policy and the Skill-to-Driver multiplicity below are interpretations to confirm.
 
 ```mermaid
 classDiagram
     direction TB
 
-    class Agent
+    class Agent {
+        +Agent(robot: Robot, planner: Planner)
+        +run(goal: State)
+    }
+
+    class Robot {
+        +skillMap
+        +skillFor(action: Action) Skill
+    }
+
+    class RobotFactory {
+        <<abstract>>
+        +createSkillMap()
+        +createSensors() List~Sensor~
+        +createRobot() Robot
+    }
+
+    class PlannerFactory {
+        <<abstract>>
+        +createStateEstimator() StateEstimator
+        +createPlanner() Planner
+        +createGoal() State
+    }
 
     class Skill {
         +start(action: Action)
@@ -69,15 +91,18 @@ classDiagram
     class ArmDriver
     class DifferentialDriveDriver
     class TurtleBot3Driver
+    class TurtleBot3Factory
+    class DancePlannerFactory
     class RGBCamera
     class RGBObservation {
         image
     }
 
-    Agent "1" o-- "0..*" Skill : skills
-    Agent "1" o-- "0..*" Sensor : sensors
-    Agent "1" o-- "1" StateEstimator : estimator
+    Agent "1" o-- "1" Robot : robot
     Agent "1" o-- "1" Planner : planner
+    Robot "1" o-- "1..*" Skill : one for each Action type
+    Robot "1" o-- "0..*" Sensor : sensors
+    Planner "1" o-- "1" StateEstimator : estimator
     Agent "1" --> "0..1" Policy : current policy
     Skill "1" o-- "1..*" Driver : drivers
 
@@ -89,6 +114,11 @@ classDiagram
     Policy ..> Action : produces
     Skill ..> Action : executes
     Sensor ..> Observation : produces
+
+    RobotFactory ..> Robot : creates
+    PlannerFactory ..> Planner : creates
+    RobotFactory <|-- TurtleBot3Factory
+    PlannerFactory <|-- DancePlannerFactory
 
     Driver <|-- CartesianDriver
     Driver <|-- ArmDriver
@@ -108,6 +138,9 @@ The board also sketches several interchangeable Policy and Action implementation
 | Component | Responsibility | Example |
 | --- | --- | --- |
 | **Agent** | Coordinates sensing, state estimation, planning, and skill execution. | A configured controller for one simulated robot. |
+| **Robot** | Holds what depends on the hardware: the Sensors, and the map from each Action type to the Skill that carries it out. | A TurtleBot3. |
+| **RobotFactory** | Creates one robot's Skills and Sensors, which must fit the same hardware (Abstract Factory). | `TurtleBot3Factory`. |
+| **PlannerFactory** | Creates one problem's StateEstimator, Planner and goal, which must share the same State type (Abstract Factory). | `DancePlannerFactory`. |
 | **Sensor** | Acquires data and exposes it through an Observation. | An RGB camera. |
 | **Observation** | Carries what the Sensors report. | An RGB image; the board gives 640 × 480 as an example. |
 | **State** | What is true about the problem now. A goal is a State too, as in PDDL. | How many dance moves are done. |
@@ -245,7 +278,7 @@ The target tolerance and required number of successful repeat runs should be agr
 ## 7. Open design decisions
 
 - **Robot model:** Confirm whether the handwritten arm model is UR5e.
-- **Action contracts:** Define payloads, units, coordinate frames, and supported Action types for each Skill.
+- **Action contracts:** Define payloads, units and coordinate frames for each Action. Which Skill carries out an Action is decided: the Robot's map says it.
 - **Execution lifecycle:** Decided: `start` returns at once and `status` reports progress; `stop` cancels. How a failure's reason reaches the Policy is still open.
 - **Policy configuration:** Decided: an Agent follows one Policy at a time and asks the Planner for a new one when the Policy does not know the State.
 - **Skill and Driver ownership:** Confirm whether Drivers are owned by individual Skills or shared across them.

@@ -5,8 +5,7 @@
 
 from typing import Optional
 
-from clair_agent.actions import (
-    ArcAction, BaseMotionAction, DriveAction, RotateAction, StopAction)
+from clair_agent.actions import BaseMotionAction
 from clair_agent.core import Skill, SkillStatus
 from clair_agent.drivers import DifferentialDriveDriver
 
@@ -42,16 +41,12 @@ class BaseMotionSkill(Skill):
 class DriveStraightSkill(BaseMotionSkill):
     """Drive straight, forward or backward."""
 
-    actions = (DriveAction,)
-
     def __init__(self, driver: DifferentialDriveDriver, name: str = 'drive_straight'):
         super().__init__(driver, name)
 
 
 class TurnInPlaceSkill(BaseMotionSkill):
     """Turn on the spot, left or right."""
-
-    actions = (RotateAction,)
 
     def __init__(self, driver: DifferentialDriveDriver, name: str = 'turn_in_place'):
         super().__init__(driver, name)
@@ -60,16 +55,12 @@ class TurnInPlaceSkill(BaseMotionSkill):
 class DriveArcSkill(BaseMotionSkill):
     """Drive along a curve: move and turn at the same time."""
 
-    actions = (ArcAction,)
-
     def __init__(self, driver: DifferentialDriveDriver, name: str = 'drive_arc'):
         super().__init__(driver, name)
 
 
 class StandStillSkill(BaseMotionSkill):
     """Hold the base still."""
-
-    actions = (StopAction,)
 
     def __init__(self, driver: DifferentialDriveDriver, name: str = 'stand_still'):
         super().__init__(driver, name)

@@ -1,11 +1,12 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Robot: what a robot can do (its Skills) and what it can sense (its Sensors)."""
+"""Robot: what a robot can do (Actions and their Skills) and what it can sense."""
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import Dict, List, Optional, Type
 
+from .action import Action
 from .driver import Driver
 from .sensor import Sensor
 from .skill import Skill
@@ -13,15 +14,35 @@ from .skill import Skill
 
 @dataclass
 class Robot:
-    """A robot as the Agent sees it: a name, its Skills and its Sensors.
+    """A robot as the Agent sees it: a name, a map from Actions to Skills, and Sensors.
 
-    The Drivers are the ones the Skills use, so they are not listed separately.
-    A robot's ``build()`` function in ``robots/`` creates one of these.
+    ``skill_map`` says which Skill carries out each type of Action. It is the only link
+    between the two: Actions and Skills do not know each other. The Drivers are the ones
+    the Skills use, so they are not listed separately. A RobotFactory creates a Robot.
     """
 
     name: str
-    skills: List[Skill]
+    skill_map: Dict[Type[Action], Skill]
     sensors: List[Sensor] = field(default_factory=list)
+
+    def skill_for(self, action: Action) -> Optional[Skill]:
+        """The Skill that carries out ``action``, or None if the robot cannot do it.
+
+        An Action type that is not in the map uses the entry of its parent type.
+        """
+        for kind in type(action).__mro__:
+            if kind in self.skill_map:
+                return self.skill_map[kind]
+        return None
+
+    @property
+    def skills(self) -> List[Skill]:
+        """What the robot can do: every Skill in the map, each listed once."""
+        unique: List[Skill] = []
+        for skill in self.skill_map.values():
+            if not any(skill is seen for seen in unique):
+                unique.append(skill)
+        return unique
 
     @property
     def drivers(self) -> List[Driver]:

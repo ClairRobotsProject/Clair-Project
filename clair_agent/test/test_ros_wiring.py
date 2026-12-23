@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""main.py builds every robot and Policy it lists. Needs ROS: skipped without rclpy.
+"""main.py builds every robot and planner it lists. Needs ROS: skipped without rclpy.
 
 CI's "Build clair_agent on ROS 2 Humble" job runs it; the no-ROS job skips it.
 """
@@ -15,7 +15,7 @@ rclpy = pytest.importorskip('rclpy')
 from rclpy.parameter import Parameter  # noqa: E402
 
 from clair_agent import main  # noqa: E402
-from clair_agent.core import Agent, Robot, State  # noqa: E402
+from clair_agent.core import Agent, State  # noqa: E402
 from clair_agent.sensors.clock import ClockSensor  # noqa: E402
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
@@ -40,15 +40,13 @@ def make_node():
 
 
 @pytest.mark.parametrize('robot_name', sorted(main.ROBOTS))
-@pytest.mark.parametrize('policy_name', sorted(main.POLICIES))
-def test_every_listed_robot_and_policy_builds(make_node, robot_name, policy_name):
-    node = make_node(robot=robot_name, policy=policy_name)
-    agent, robot, goal = main.build_agent(node)
-    assert isinstance(agent, Agent) and isinstance(robot, Robot)
-    assert isinstance(goal, State)
-    assert robot.skills and agent.skills == robot.skills
-    assert any(isinstance(s, ClockSensor) for s in robot.sensors)
-    assert agent.available_actions
+@pytest.mark.parametrize('planner_name', sorted(main.PLANNERS))
+def test_every_listed_robot_and_planner_builds(make_node, robot_name, planner_name):
+    node = make_node(robot=robot_name, planner=planner_name)
+    agent, goal = main.build_agent(node)
+    assert isinstance(agent, Agent) and isinstance(goal, State)
+    assert agent.robot.skills and agent.available_actions
+    assert any(isinstance(s, ClockSensor) for s in agent.robot.sensors)
 
 
 def test_unknown_names_are_rejected(make_node):

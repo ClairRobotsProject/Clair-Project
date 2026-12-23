@@ -6,7 +6,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Sequence, Tuple, Type
+from typing import Sequence
 
 from .action import Action
 from .driver import Driver
@@ -48,24 +48,15 @@ class Skill(ABC):
     is called when the Policy moves on to another Skill and when a run ends.
 
     None of these may wait. A Skill never sees a clock or a Sensor and never decides
-    what to do next. Raise an exception when something goes wrong.
+    what to do next. Raise an exception when something goes wrong. Which Actions a Skill
+    carries out is written in the Robot's ``skill_map``, not here.
     """
-
-    #: The Action types this Skill carries out. A Policy may return only Actions
-    #: that one of its Agent's Skills lists here.
-    actions: Tuple[Type[Action], ...] = ()
 
     def __init__(self, name: str, drivers: Sequence[Driver]):
         if not drivers:
             raise ValueError(f'Skill {name!r} needs at least one Driver')
-        if not self.actions:
-            raise ValueError(
-                f'{type(self).__name__} must list the Action types it accepts in `actions`')
         self.name = name
         self.drivers = list(drivers)
-
-    def can_execute(self, action: Action) -> bool:
-        return isinstance(action, self.actions)
 
     @abstractmethod
     def start(self, action: Action) -> None:

@@ -3,9 +3,8 @@
 
 """Skills: what the hardware can do, through one or more Drivers. No ROS, no clock.
 
-Add one: subclass ``core.Skill``, list the Action types it accepts in ``actions``, and
-implement ``start(action)`` and ``status()``. Then give it to a robot in
-``robots/<name>.py``.
+Add one: subclass ``core.Skill`` and implement ``start(action)`` and ``status()``. Then
+add it to a robot's map in ``robots/<name>.py``, under the Action it carries out.
 """
 
 from .base_motion import (

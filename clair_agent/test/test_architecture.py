@@ -11,11 +11,11 @@ import pytest
 from clair_agent.actions import (
     ArcAction, DriveAction, RotateAction, StopAction)
 from clair_agent.core import (
-    Action, Agent, CompositeObservation, ExecutionStatus, Planner, Policy, Skill, SkillStatus,
-    State, StateEstimator)
+    Action, Agent, CompositeObservation, ExecutionStatus, Planner, Policy, Robot, RobotFactory,
+    Skill, SkillStatus, State, StateEstimator)
 from clair_agent.drivers import DifferentialDriveDriver
 from clair_agent.observations import ClockObservation
-from clair_agent.planners import DancePlanner
+from clair_agent.planners import DancePlannerFactory
 from clair_agent.policies import (
     DanceStep, ScriptedDancePolicy, load_choreography, parse_choreography)
 from clair_agent.sensors.clock import ClockSensor
@@ -60,8 +60,6 @@ class Wave(Action):
 class WaveSkill(Skill):
     """A goal-style Skill: started once, then busy until ``remaining`` checks have passed."""
 
-    actions = (Wave,)
-
     def __init__(self, checks=1, outcome=SkillStatus.SUCCEEDED):
         super().__init__('wave', [FakeDriver()])
         self.checks, self.outcome = checks, outcome
@@ -87,10 +85,27 @@ class WaveSkill(Skill):
         super().stop()
 
 
-def base_skills(driver):
-    """What the TurtleBot3 can do, on a fake Driver."""
-    return [DriveStraightSkill(driver), TurnInPlaceSkill(driver),
-            DriveArcSkill(driver), StandStillSkill(driver)]
+class FakeBaseFactory(RobotFactory):
+    """The TurtleBot3's Skills and clock, on a fake Driver."""
+
+    name = 'fake base'
+
+    def __init__(self, driver=None):
+        self.driver = driver or FakeDriver()
+        self.clock = FakeClock()
+
+    def create_skill_map(self):
+        return {DriveAction: DriveStraightSkill(self.driver),
+                RotateAction: TurnInPlaceSkill(self.driver),
+                ArcAction: DriveArcSkill(self.driver),
+                StopAction: StandStillSkill(self.driver)}
+
+    def create_sensors(self):
+        return [self.clock]
+
+
+def fake_base(driver=None):
+    return FakeBaseFactory(driver).create_robot()
 
 
 @dataclass(frozen=True)
@@ -130,7 +145,8 @@ class Table(Policy):
 class PlannerWith(Planner):
     """Hands out the given Policies in order and remembers what it was asked."""
 
-    def __init__(self, *policies):
+    def __init__(self, estimator, *policies):
+        super().__init__(estimator)
         self.policies = list(policies)
         self.asked = []
 
@@ -139,11 +155,11 @@ class PlannerWith(Planner):
         return self.policies.pop(0)
 
 
-def run_script(actions, skills, pace=lambda: None):
+def run_script(actions, robot, pace=lambda: None):
     """Run the given Actions, one per step, and return the report."""
     states = [facts(i) for i in range(len(actions) + 1)]
     policy = Table(dict(zip(states, actions)))
-    agent = Agent(Replay(*states), PlannerWith(policy), skills)
+    agent = Agent(robot, PlannerWith(Replay(*states), policy))
     return agent.run(states[-1], pace)
 
 
@@ -151,12 +167,11 @@ class Dance:
     """The dance on a fake robot; each Agent step moves the fake clock forward."""
 
     def __init__(self, steps, step_seconds=0.1, driver=None):
-        self.clock = FakeClock()
-        self.driver = driver or FakeDriver()
+        robot, problem = FakeBaseFactory(driver), DancePlannerFactory(steps)
+        self.clock, self.driver = robot.clock, robot.driver
         self.step_seconds = step_seconds
-        self.goal = DanceState(moves_done=len(steps))
-        self.agent = Agent(DanceStateEstimator([s.duration for s in steps]),
-                           DancePlanner(steps), base_skills(self.driver), [self.clock])
+        self.goal = problem.create_goal()
+        self.agent = Agent(robot.create_robot(), problem.create_planner())
 
     def pace(self):
         self.clock.advance(self.step_seconds)
@@ -236,10 +251,10 @@ def test_agent_can_run_again_after_reset():
 
 def test_action_without_a_skill_fails_and_stops():
     driver = FakeDriver()
-    report = run_script([Wave()], base_skills(driver))
+    report = run_script([Wave()], fake_base(driver))
 
     assert report.status is ExecutionStatus.FAILED
-    assert 'no skill can execute Wave' in report.message
+    assert 'fake base has no skill for Wave' in report.message
     assert 'DriveAction, RotateAction, ArcAction, StopAction' in report.message
     assert set(driver.commands) == {(0.0, 0.0)}  # only stops, one from each Skill
 
@@ -268,7 +283,7 @@ def test_a_driver_that_cannot_even_stop_is_reported_not_raised():
 
 def test_the_agent_needs_no_clock_but_the_dance_does():
     dance = Dance([DanceStep(StopAction(), 1.0)])
-    dance.agent.sensors = []
+    dance.agent.robot.sensors = []
     with pytest.raises(RuntimeError, match='needs a clock Sensor'):
         dance.run()
 
@@ -284,14 +299,15 @@ def test_moving_from_one_base_skill_to_another_stops_the_first():
 
 def test_moving_to_another_skill_stops_the_previous_one():
     base, wave = FakeDriver(), WaveSkill()
-    run_script([DriveAction(linear=0.1), Wave()], [DriveStraightSkill(base), wave])
+    run_script([DriveAction(linear=0.1), Wave()],
+               Robot('two skills', {DriveAction: DriveStraightSkill(base), Wave: wave}))
     assert base.commands[:2] == [(0.1, 0.0), (0.0, 0.0)]  # stopped before the wave
     assert wave.started == [Wave()]
 
 
 def test_a_skill_is_started_once_while_the_policy_keeps_its_action():
     wave = WaveSkill(checks=2)
-    report = run_script([Wave()] * 5, [wave])
+    report = run_script([Wave()] * 5, Robot('waver', {Wave: wave}))
     assert report.ok
     assert wave.started == [Wave()]
     assert wave.updates == 2  # no more updates once it has succeeded
@@ -299,13 +315,13 @@ def test_a_skill_is_started_once_while_the_policy_keeps_its_action():
 
 def test_a_new_action_of_the_same_skill_starts_it_again():
     wave = WaveSkill()
-    run_script([Wave(times=1), Wave(times=2)], [wave])
+    run_script([Wave(times=1), Wave(times=2)], Robot('waver', {Wave: wave}))
     assert wave.started == [Wave(times=1), Wave(times=2)]
 
 
 def test_a_skill_that_fails_while_running_ends_the_run():
     wave = WaveSkill(checks=2, outcome=SkillStatus.FAILED)
-    report = run_script([Wave()] * 5, [wave])
+    report = run_script([Wave()] * 5, Robot('waver', {Wave: wave}))
     assert report.status is ExecutionStatus.FAILED
     assert 'wave failed' in report.message and 'Wave' in report.message
     assert report.steps == 3
@@ -320,9 +336,9 @@ def test_a_skill_that_fails_while_running_ends_the_run():
 ])
 def test_each_thing_the_base_can_do_is_its_own_skill(action, skill_name):
     driver = FakeDriver()
-    skills = base_skills(driver)
-    assert [s.name for s in skills if s.can_execute(action)] == [skill_name]
-    assert run_script([action], skills).ok
+    robot = fake_base(driver)
+    assert robot.skill_for(action).name == skill_name
+    assert run_script([action], robot).ok
     assert driver.commands[0] == (action.linear, action.angular)
 
 
@@ -338,10 +354,37 @@ def test_base_motion_resends_its_velocity_until_it_is_stopped():
     assert driver.commands == [(0.1, 0.0), (0.1, 0.0), (0.0, 0.0)]
 
 
-def test_the_skills_decide_which_actions_a_policy_may_use():
-    agent = Agent(Replay(facts()), PlannerWith(), [*base_skills(FakeDriver()), WaveSkill()])
+def test_the_robots_map_decides_which_actions_a_policy_may_use():
+    robot = fake_base()
+    robot.skill_map[Wave] = WaveSkill()
+    agent = Agent(robot, PlannerWith(Replay(facts())))
     assert agent.available_actions == [
         DriveAction, RotateAction, ArcAction, StopAction, Wave]
+
+
+class OneSkillFactory(RobotFactory):
+    """Another kind of robot: a single Skill carries out every Action of the dance."""
+
+    name = 'one skill'
+
+    def __init__(self):
+        self.skill, self.clock = WaveSkill(checks=1000), FakeClock()
+
+    def create_skill_map(self):
+        return dict.fromkeys((DriveAction, RotateAction, ArcAction, StopAction), self.skill)
+
+    def create_sensors(self):
+        return [self.clock]
+
+
+@pytest.mark.parametrize('robot_factory', [FakeBaseFactory(), OneSkillFactory()])
+def test_another_robot_needs_only_another_factory(robot_factory):
+    steps = load_choreography(DANCE_YAML)
+    problem = DancePlannerFactory(steps)
+    agent = Agent(robot_factory.create_robot(), problem.create_planner())
+    report = agent.run(problem.create_goal(), lambda: robot_factory.clock.advance(0.05))
+    assert report.ok
+    assert report.actions == [step.action for step in steps]
 
 
 AT_A, AT_B, LOST = facts('at a'), facts('at b'), facts('lost')
@@ -349,18 +392,16 @@ DRIVE, TURN = DriveAction(linear=0.1), RotateAction(angular=1.0)
 
 
 def test_the_planner_is_asked_once_while_the_policy_knows_every_state():
-    planner = PlannerWith(Table({AT_A: DRIVE}))
-    report = Agent(Replay(AT_A, AT_A, AT_A, AT_B), planner,
-                   base_skills(FakeDriver())).run(AT_B, lambda: None)
+    planner = PlannerWith(Replay(AT_A, AT_A, AT_A, AT_B), Table({AT_A: DRIVE}))
+    report = Agent(fake_base(), planner).run(AT_B, lambda: None)
     assert report.ok
     assert planner.asked == [(AT_A, AT_B)]
 
 
 def test_a_state_the_policy_does_not_know_makes_the_agent_plan_again_from_there():
-    driver = FakeDriver()
-    planner = PlannerWith(Table({AT_A: DRIVE}), Table({LOST: TURN, AT_A: DRIVE}))
-    report = Agent(Replay(AT_A, LOST, AT_A, AT_B), planner,
-                   base_skills(driver)).run(AT_B, lambda: None)
+    planner = PlannerWith(Replay(AT_A, LOST, AT_A, AT_B),
+                          Table({AT_A: DRIVE}), Table({LOST: TURN, AT_A: DRIVE}))
+    report = Agent(fake_base(), planner).run(AT_B, lambda: None)
     assert report.ok
     assert report.actions == [DRIVE, TURN, DRIVE]
     assert planner.asked == [(AT_A, AT_B), (LOST, AT_B)]
@@ -374,9 +415,8 @@ def test_the_robot_is_stopped_while_a_new_plan_is_made():
             self.last_command = driver.commands[-1] if driver.commands else None
             return super().get_policy(state, goal)
 
-    planner = SlowPlanner(Table({AT_A: DRIVE}), Table({LOST: DRIVE}))
-    report = Agent(Replay(AT_A, LOST, AT_B), planner,
-                   base_skills(driver)).run(AT_B, lambda: None)
+    planner = SlowPlanner(Replay(AT_A, LOST, AT_B), Table({AT_A: DRIVE}), Table({LOST: DRIVE}))
+    report = Agent(fake_base(driver), planner).run(AT_B, lambda: None)
     assert report.ok
     assert planner.last_command == (0.0, 0.0)
     assert report.actions == [DRIVE, DRIVE]  # started again, though it is the same Action
@@ -384,18 +424,17 @@ def test_the_robot_is_stopped_while_a_new_plan_is_made():
 
 @pytest.mark.parametrize('answer', [None, Table({})])
 def test_the_run_fails_when_the_planner_has_no_way_to_the_goal(answer):
-    planner = PlannerWith(answer)
-    report = Agent(Replay(AT_A), planner, base_skills(FakeDriver())).run(AT_B, lambda: None)
+    planner = PlannerWith(Replay(AT_A), answer)
+    report = Agent(fake_base(), planner).run(AT_B, lambda: None)
     assert report.status is ExecutionStatus.FAILED
     assert 'found no way' in report.message
     assert len(planner.asked) == 1  # asked once, not forever
 
 
 def test_a_goal_that_is_already_reached_needs_no_plan():
-    planner = PlannerWith()
     more_than_the_goal = facts('at b', 'holding cup')
-    report = Agent(Replay(more_than_the_goal), planner,
-                   base_skills(FakeDriver())).run(AT_B, lambda: None)
+    planner = PlannerWith(Replay(more_than_the_goal))
+    report = Agent(fake_base(), planner).run(AT_B, lambda: None)
     assert report.ok and report.actions == [] and planner.asked == []
 
 
@@ -421,14 +460,6 @@ def test_the_dance_is_split_into_estimator_and_policy():
     assert policy.get_action(DanceState(2)) is None
     estimator.reset()
     assert at(20.0) == DanceState(moves_done=0)
-
-
-def test_a_skill_must_list_the_actions_it_accepts():
-    class Silent(WaveSkill):
-        actions = ()
-
-    with pytest.raises(ValueError, match='must list the Action types'):
-        Silent()
 
 
 def test_find_returns_a_reading_by_type_whatever_the_sensor_is_called():

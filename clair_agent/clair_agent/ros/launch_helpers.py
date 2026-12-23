@@ -18,17 +18,17 @@ def agent_arguments():
             'robot', default_value='turtlebot3',
             description='Robot to run on; a name from ROBOTS in main.py'),
         DeclareLaunchArgument(
-            'policy', default_value='dance',
-            description='Policy to run; a name from POLICIES in main.py'),
+            'planner', default_value='dance',
+            description='Planner to run; a name from PLANNERS in main.py'),
         DeclareLaunchArgument(
             'model',
             default_value=EnvironmentVariable('TURTLEBOT3_MODEL', default_value='burger'),
             description='TurtleBot3 model: burger, waffle or waffle_pi'),
         DeclareLaunchArgument(
             'dance_file', default_value='',
-            description='dance policy: choreography YAML; empty uses config/dance.yaml'),
+            description='dance planner: choreography YAML; empty uses config/dance.yaml'),
         DeclareLaunchArgument(
-            'runs', default_value='1', description='How many times to run the Policy'),
+            'runs', default_value='1', description='How many times to run the Planner'),
         DeclareLaunchArgument(
             'use_camera', default_value='false',
             description='Attach the RGB camera Sensor (waffle_pi only)'),
@@ -49,7 +49,7 @@ def agent_actions(reset_service='', reset_service_type='empty'):
         parameters=[{
             'use_sim_time': True,
             'robot': LaunchConfiguration('robot'),
-            'policy': LaunchConfiguration('policy'),
+            'planner': LaunchConfiguration('planner'),
             'model': LaunchConfiguration('model'),
             'dance_file': LaunchConfiguration('dance_file'),
             'runs': ParameterValue(LaunchConfiguration('runs'), value_type=int),

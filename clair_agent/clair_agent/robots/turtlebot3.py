@@ -3,15 +3,17 @@
 
 """TurtleBot3: a wheeled base with a clock, odometry and, on the Waffle Pi, an RGB camera.
 
-``build()`` chooses the robot's Driver, Skills and Sensors and reads the robot's own
-ROS parameters. To add another robot, copy this file and list it in ROBOTS in main.py.
+The factory reads the robot's own ROS parameters and creates its Driver, Skills and
+Sensors. To add another robot, copy this file and list its factory in ROBOTS in main.py.
 """
 
 import os
+from typing import Dict, List, Type
 
 from rclpy.node import Node
 
-from clair_agent.core import Robot
+from clair_agent.actions import ArcAction, DriveAction, RotateAction, StopAction
+from clair_agent.core import Action, RobotFactory, Sensor, Skill
 from clair_agent.drivers.turtlebot3 import TurtleBot3Driver
 from clair_agent.sensors.camera import RGBCamera
 from clair_agent.sensors.odometry import OdometrySensor
@@ -20,20 +22,30 @@ from clair_agent.skills import (
     DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
 
 
-def build(node: Node) -> Robot:
-    model = node.declare_parameter(
-        'model', os.environ.get('TURTLEBOT3_MODEL', 'burger')).value
-    cmd_vel_topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
-    odom_topic = node.declare_parameter('odom_topic', 'odom').value
-    stamped = node.declare_parameter('stamped_cmd_vel', False).value
-    use_camera = node.declare_parameter('use_camera', False).value
-    camera_topic = node.declare_parameter('camera_topic', 'camera/image_raw').value
+class TurtleBot3Factory(RobotFactory):
 
-    driver = TurtleBot3Driver(node, model, cmd_vel_topic, stamped)
-    sensors = [RosClockSensor(node), OdometrySensor(node, odom_topic)]
-    if use_camera:
-        sensors.append(RGBCamera(node, camera_topic))
-    return Robot(name=f'TurtleBot3 {model}',
-                 skills=[DriveStraightSkill(driver), TurnInPlaceSkill(driver),
-                         DriveArcSkill(driver), StandStillSkill(driver)],
-                 sensors=sensors)
+    def __init__(self, node: Node):
+        self.node = node
+        self.model = node.declare_parameter(
+            'model', os.environ.get('TURTLEBOT3_MODEL', 'burger')).value
+        self.cmd_vel_topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
+        self.odom_topic = node.declare_parameter('odom_topic', 'odom').value
+        self.stamped = node.declare_parameter('stamped_cmd_vel', False).value
+        self.use_camera = node.declare_parameter('use_camera', False).value
+        self.camera_topic = node.declare_parameter('camera_topic', 'camera/image_raw').value
+        self.name = f'TurtleBot3 {self.model}'
+
+    def create_skill_map(self) -> Dict[Type[Action], Skill]:
+        driver = TurtleBot3Driver(self.node, self.model, self.cmd_vel_topic, self.stamped)
+        return {
+            DriveAction: DriveStraightSkill(driver),
+            RotateAction: TurnInPlaceSkill(driver),
+            ArcAction: DriveArcSkill(driver),
+            StopAction: StandStillSkill(driver),
+        }
+
+    def create_sensors(self) -> List[Sensor]:
+        sensors = [RosClockSensor(self.node), OdometrySensor(self.node, self.odom_topic)]
+        if self.use_camera:
+            sensors.append(RGBCamera(self.node, self.camera_topic))
+        return sensors

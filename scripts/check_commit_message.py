@@ -23,7 +23,7 @@ import sys
 ISSUE = re.compile(r'(?<![\w/&])#\d+\b')
 # MVP-12, CI-1, POC-3 stand alone; the short theme form must be bracketed so that words
 # such as C99 or E5 do not count.
-STORY = re.compile(r'\b(?:MVP|CI|POC)-\d+\b|\[[A-F]\d{1,2}\]')
+STORY = re.compile(r'\b(?:MVP|CI|POC|SPRINT)-\d+\b|\[[A-F]\d{1,2}\]')
 EXEMPT = re.compile(r'^(Merge (pull request|branch|remote-tracking branch|tag) |fixup! |'
                     r'squash! |amend! )')
 # Lines git adds to the editor template: "# text" or a lone "#". A reference such as

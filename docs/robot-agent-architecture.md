@@ -24,7 +24,9 @@ classDiagram
     class Agent
 
     class Skill {
-        +execute(action: Action)
+        +start(action: Action)
+        +status() SkillStatus
+        +stop()
     }
 
     class Policy {
@@ -112,11 +114,12 @@ sequenceDiagram
         S-->>A: Observation
         A->>P: getAction(observation)
         P-->>A: Action
-        A->>K: execute(action)
+        A->>K: start(action), if the action is new
         K->>D: Send robot-specific execution request
         D->>G: Apply command
         G-->>S: Updated simulated sensor data
-        K-->>A: Execution status
+        A->>K: status()
+        K-->>A: running, succeeded or failed
     end
 ```
 
@@ -133,7 +136,7 @@ For this project, the MVP is a **TurtleBot3 performing a dance in Gazebo through
 - One simulated TurtleBot3 in a simple Gazebo world.
 - One Agent with a deterministic, scripted dance Policy.
 - A small set of base-motion Actions, such as driving forward, rotating, and stopping.
-- A motion Skill backed by a TurtleBot3 differential-drive Driver.
+- Motion Skills, one for each thing the base can do, backed by a TurtleBot3 differential-drive Driver.
 - A defined start, completion condition, and stop behavior.
 - Enough logging to trace each chosen Action to its execution result.
 
@@ -211,7 +214,7 @@ The target tolerance and required number of successful repeat runs should be agr
 
 - **Robot model:** Confirm whether the handwritten arm model is UR5e.
 - **Action contracts:** Define payloads, units, coordinate frames, and supported Action types for each Skill.
-- **Execution lifecycle:** Decide whether `execute` blocks until completion or returns a task handle, and define cancellation and failure reporting.
+- **Execution lifecycle:** Decided: `start` returns at once and `status` reports progress; `stop` cancels. How a failure's reason reaches the Policy is still open.
 - **Policy configuration:** Confirm whether an Agent holds exactly one active Policy or supports switching among several.
 - **Skill and Driver ownership:** Confirm whether Drivers are owned by individual Skills or shared across them.
 - **Sensing:** Define how multiple Sensor outputs are combined and how missing or stale observations are handled.

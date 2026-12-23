@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Skill: knows *how* to carry out an Action through one or more Drivers."""
+"""Skill: one thing the robot's hardware can do, through one or more Drivers."""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -12,7 +12,18 @@ from .action import Action
 from .driver import Driver
 
 
+class SkillStatus(Enum):
+    """How a Skill is doing right now."""
+
+    IDLE = 'idle'            # not started yet, or stopped
+    RUNNING = 'running'
+    SUCCEEDED = 'succeeded'
+    FAILED = 'failed'
+
+
 class ExecutionStatus(Enum):
+    """How a whole run ended."""
+
     SUCCEEDED = 'succeeded'
     CANCELLED = 'cancelled'
     FAILED = 'failed'
@@ -29,12 +40,15 @@ class ExecutionResult:
 
 
 class Skill(ABC):
-    """Carries out the Actions it accepts, through its Drivers.
+    """One thing the hardware can do: drive a base, move an arm, close a gripper.
 
-    A Skill never sees a clock or a Sensor; it only receives Actions. The Agent
-    calls ``execute`` once per step with the Policy's current Action, so it must
-    return quickly. ``stop`` is called when the Policy moves on to another Skill
-    and when a run ends.
+    A robot's Skills are the list of what it can do. ``start`` begins the work and
+    returns at once; the work goes on afterwards and ``status`` tells how it is going.
+    At every later step the Agent calls ``update`` while the Skill is running. ``stop``
+    is called when the Policy moves on to another Skill and when a run ends.
+
+    None of these may wait. A Skill never sees a clock or a Sensor and never decides
+    what to do next. Raise an exception when something goes wrong.
     """
 
     #: The Action types this Skill carries out. A Policy may return only Actions
@@ -54,8 +68,16 @@ class Skill(ABC):
         return isinstance(action, self.actions)
 
     @abstractmethod
-    def execute(self, action: Action) -> None:
-        """Apply ``action`` now, e.g. send one command. Raise an exception on failure."""
+    def start(self, action: Action) -> None:
+        """Begin carrying out ``action``, replacing whatever this Skill was doing."""
+
+    @abstractmethod
+    def status(self) -> SkillStatus:
+        """How the started Action is going."""
+
+    def update(self) -> None:
+        """Called at every later step while running. Override it to re-send a command
+        that the hardware must keep hearing; a goal that is sent once needs nothing."""
 
     def stop(self) -> None:
         for driver in self.drivers:

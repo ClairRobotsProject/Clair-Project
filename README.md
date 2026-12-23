@@ -137,7 +137,7 @@ clair_agent/                the ROS 2 package (package.xml, setup.py)
 │   ├── core/               one abstract base class per concept, and the Agent loop
 │   ├── policies/           algorithms: choose the next Action
 │   ├── actions/            what a Policy can ask for (plain data)
-│   ├── skills/             how Actions are carried out, through Drivers
+│   ├── skills/             what the hardware can do, through Drivers
 │   ├── drivers/            the only code that commands the hardware
 │   ├── sensors/            read the robot and return Observations
 │   ├── observations/       what a Policy can see (plain data)
@@ -159,7 +159,7 @@ checks this. Every folder's `__init__.py` says what belongs in it and how to add
 ## How the dance maps onto the architecture
 
 ```
-ScriptedDancePolicy --Action--> Agent --execute--> BaseMotionSkill --set_velocity--> TurtleBot3Driver --cmd_vel--> Gazebo
+ScriptedDancePolicy --Action--> Agent --start--> TurnInPlaceSkill --set_velocity--> TurtleBot3Driver --cmd_vel--> Gazebo
         ^                         |
         +------Observation--------+<------ OdometrySensor / RGBCamera <---- odom, camera/image_raw
 ```
@@ -169,7 +169,7 @@ ScriptedDancePolicy --Action--> Agent --execute--> BaseMotionSkill --set_velocit
 | Agent | — | `Agent` | `core/agent.py` |
 | Policy | `core/policy.py` | `ScriptedDancePolicy` | `policies/dance.py` |
 | Action | `core/action.py` | `DriveAction`, `RotateAction`, `ArcAction`, `StopAction` | `actions/base_motion.py` |
-| Skill | `core/skill.py` | `BaseMotionSkill` | `skills/base_motion.py` |
+| Skill | `core/skill.py` | `DriveStraightSkill`, `TurnInPlaceSkill`, `DriveArcSkill`, `StandStillSkill` | `skills/base_motion.py` |
 | Driver | `core/driver.py`, family `drivers/differential_drive.py` | `TurtleBot3Driver` | `drivers/turtlebot3.py` |
 | Sensor | `core/sensor.py`, ROS helper `sensors/topic_sensor.py` | `OdometrySensor`, `RGBCamera` | `sensors/odometry.py`, `sensors/camera.py` |
 | Clock (a Sensor) | `sensors/clock.py` | `RosClockSensor` | `sensors/ros_clock.py` |
@@ -187,7 +187,12 @@ Decisions taken where the design document left a choice open:
   The Agent has no clock and times nothing.
 - The **clock is a Sensor**. Timing is the Policy's job: the dance reads the clock
   Sensor's reading to know when each move has lasted long enough. Skills never see a
-  clock or a Sensor; an Action is a command for right now, repeated while it lasts.
+  clock or a Sensor.
+- A **Skill is one thing the hardware can do**, and never waits: `start` begins an Action
+  and returns, `status` says whether it is running, succeeded or failed, `stop` ends it.
+  While the Policy keeps returning the same Action, the Skill just keeps running.
+- An **Action belongs to the problem**: it says what should happen and names no Skill,
+  Driver or Sensor.
 - Each **Skill lists the Action types it accepts**; those are the only Actions a Policy
   may use, and the Agent logs them when it starts. Any other Action fails the run.
 - An Agent holds **one** Policy. `Policy.get_action` returning `None` ends the run.

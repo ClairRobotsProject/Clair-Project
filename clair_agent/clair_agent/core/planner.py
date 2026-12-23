@@ -8,6 +8,7 @@ from typing import Optional
 
 from .policy import Policy
 from .state import State
+from .state_estimator import StateEstimator
 
 
 class Planner(ABC):
@@ -15,7 +16,13 @@ class Planner(ABC):
 
     The Agent asks at the start of a run, and again whenever the Policy does not know the
     current State. Both are the same call, with the newest State.
+
+    A Planner carries the StateEstimator that reports the States it plans with. The Agent
+    calls it; the Planner itself does not.
     """
+
+    def __init__(self, estimator: StateEstimator):
+        self.estimator = estimator
 
     @abstractmethod
     def get_policy(self, state: State, goal: State) -> Optional[Policy]:

@@ -1,8 +1,8 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Robots: one file per robot, choosing its Driver, Skills and Sensors.
+"""Robots: one file per robot, with the factory that creates its Skills and Sensors.
 
-Each file has ``build(node) -> Robot`` and reads the robot's own ROS parameters
+Each factory subclasses ``core.RobotFactory`` and reads the robot's own ROS parameters
 (model, topics). Add one: copy ``turtlebot3.py``, then add it to ROBOTS in ``main.py``.
 """

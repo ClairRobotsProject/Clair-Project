@@ -1,18 +1,18 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Start here: the robots and Policies you can run, and how an Agent is put together.
+"""Start here: the robots and planners you can run, and how an Agent is put together.
 
-An Agent is one algorithm (a StateEstimator and a Planner, which returns the Policy)
-running on one Robot (its Skills and Sensors). This file is the only place that pairs
-them, and it gives the run its goal. Choose both by name when you launch:
+An Agent is one Robot (its Skills and Sensors) and one Planner (which returns the Policy).
+Each comes from its own factory, and this file is the only place that pairs them. Choose
+both by name when you launch:
 
-    ros2 launch clair_agent agent.launch.py robot:=turtlebot3 policy:=dance
-    scripts/run_mvp.sh policy:=dance
+    ros2 launch clair_agent agent.launch.py robot:=turtlebot3 planner:=dance
+    scripts/run_mvp.sh planner:=dance
 
-To add an algorithm: write its State, StateEstimator, Planner and Policy, then add an
-                     entry to POLICIES below.
-To add a robot:      write robots/<name>.py with a build() function, then add it to ROBOTS.
+To add an algorithm: write its State, StateEstimator, Planner and Policy and a
+                     PlannerFactory, then add it to PLANNERS below.
+To add a robot:      write robots/<name>.py with a RobotFactory, then add it to ROBOTS.
 docs/extending.md walks through both, and through new Skills and Sensors.
 """
 
@@ -23,53 +23,46 @@ from typing import Callable, Dict, Tuple
 from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
 
-from clair_agent.core import Agent, Planner, Robot, State, StateEstimator
-from clair_agent.planners import DancePlanner
+from clair_agent.core import Agent, PlannerFactory, RobotFactory, State
+from clair_agent.planners import DancePlannerFactory
 from clair_agent.policies import load_choreography
-from clair_agent.robots import turtlebot3
+from clair_agent.robots.turtlebot3 import TurtleBot3Factory
 from clair_agent.ros.node import run
-from clair_agent.state_estimators import DanceStateEstimator
-from clair_agent.states import DanceState
-
-# What an algorithm needs to run: where are we, how do we get there, and where to.
-Algorithm = Tuple[StateEstimator, Planner, State]
 
 
-def dance(node: Node) -> Algorithm:
+def dance(node: Node) -> PlannerFactory:
     """The MVP's scripted dance. The ``dance_file`` parameter picks the choreography."""
     path = node.declare_parameter('dance_file', '').value or os.path.join(
         get_package_share_directory('clair_agent'), 'config', 'dance.yaml')
     steps = load_choreography(path)
-    durations = [step.duration for step in steps]
     node.get_logger().info(
-        f'dance: {len(steps)} steps, {sum(durations):.1f} s, from {path}')
-    goal = DanceState(moves_done=len(steps))
-    return DanceStateEstimator(durations), DancePlanner(steps), goal
+        f'dance: {len(steps)} steps, {sum(s.duration for s in steps):.1f} s, from {path}')
+    return DancePlannerFactory(steps)
 
 
-# Name -> function(node) that builds the algorithm. It may read its own parameters.
-POLICIES: Dict[str, Callable[[Node], Algorithm]] = {
+# Planner name -> function(node) that returns its factory. It may read its own parameters.
+PLANNERS: Dict[str, Callable[[Node], PlannerFactory]] = {
     'dance': dance,
 }
 
-# Robot name -> function(node) that builds the Robot: its Skills and Sensors.
-ROBOTS: Dict[str, Callable[[Node], Robot]] = {
-    'turtlebot3': turtlebot3.build,
+# Robot name -> the robot's factory, which takes the node.
+ROBOTS: Dict[str, Callable[[Node], RobotFactory]] = {
+    'turtlebot3': TurtleBot3Factory,
 }
 
 
-def build_agent(node: Node) -> Tuple[Agent, Robot, State]:
-    """Build the Agent named by the ``robot`` and ``policy`` parameters, and its goal."""
+def build_agent(node: Node) -> Tuple[Agent, State]:
+    """Build the Agent named by the ``robot`` and ``planner`` parameters, and its goal."""
     robot_name = node.declare_parameter('robot', 'turtlebot3').value
-    policy_name = node.declare_parameter('policy', 'dance').value
-    robot = _pick(ROBOTS, 'robot', robot_name)(node)
-    estimator, planner, goal = _pick(POLICIES, 'policy', policy_name)(node)
-    agent = Agent(estimator=estimator, planner=planner, skills=robot.skills,
-                  sensors=robot.sensors, logger=node.get_logger())
+    planner_name = node.declare_parameter('planner', 'dance').value
+    robot_factory = _pick(ROBOTS, 'robot', robot_name)(node)
+    planner_factory = _pick(PLANNERS, 'planner', planner_name)(node)
+    agent = Agent(robot_factory.create_robot(), planner_factory.create_planner())
+    agent.log = node.get_logger()
     accepted = ', '.join(t.__name__ for t in agent.available_actions)
     node.get_logger().info(
-        f'{robot.name} will run the {policy_name!r} policy; it may use: {accepted}')
-    return agent, robot, goal
+        f'{agent.robot.name} will run the {planner_name!r} planner; it may use: {accepted}')
+    return agent, planner_factory.create_goal()
 
 
 def _pick(catalog: Dict[str, Callable], kind: str, name: str) -> Callable:

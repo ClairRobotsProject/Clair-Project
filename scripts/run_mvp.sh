@@ -7,7 +7,7 @@
 #   scripts/run_mvp.sh                 Gazebo Fortress stand-in (default)
 #   scripts/run_mvp.sh classic         official TurtleBot3 simulation (Gazebo Classic)
 #   scripts/run_mvp.sh runs:=3         extra arguments go to ros2 launch
-#   scripts/run_mvp.sh policy:=dance   choose the Policy (a name from main.py)
+#   scripts/run_mvp.sh planner:=dance  choose the planner (a name from main.py)
 #
 # The repository can live anywhere. Set COLCON_WS to use a particular
 # colcon workspace; otherwise an enclosing <workspace>/src tree is detected

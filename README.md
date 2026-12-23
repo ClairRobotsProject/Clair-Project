@@ -57,7 +57,7 @@ arguments are passed to the launch, for example `scripts/run_mvp.sh headless:=tr
 
 After each run, `run_mvp.sh` asks whether to run again: yes puts the robot back at
 its start pose and repeats, no closes Gazebo. Ctrl-C stops the robot and closes Gazebo.
-Choose another Policy with `scripts/run_mvp.sh policy:=<name>` (the names are in
+Choose another planner with `scripts/run_mvp.sh planner:=<name>` (the names are in
 [main.py](clair_agent/clair_agent/main.py)).
 
 The simulation's output goes to `logs/<simulator>_<date>.log`, not the terminal; the
@@ -101,10 +101,10 @@ Press Ctrl-C at any time; the Agent stops the robot before it exits.
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `robot` | `turtlebot3` | Robot to run on: a name from `ROBOTS` in `main.py` |
-| `policy` | `dance` | Policy to run: a name from `POLICIES` in `main.py` |
+| `planner` | `dance` | Planner to run: a name from `PLANNERS` in `main.py` |
 | `model` | `$TURTLEBOT3_MODEL` or `burger` | `burger`, `waffle` or `waffle_pi`; sets the velocity limits |
-| `dance_file` | `config/dance.yaml` | Choreography for the `dance` Policy |
-| `runs` | `1` | Run the Policy this many times, resetting the robot's pose in between |
+| `dance_file` | `config/dance.yaml` | Choreography for the `dance` planner |
+| `runs` | `1` | Run the planner this many times, resetting the robot's pose in between |
 | `use_camera` | `false` | Attach the RGB camera Sensor (`waffle_pi`) |
 | `shutdown_when_done` | `false` | Close the simulation when the Agent finishes |
 | `headless` | `false` | Fortress launch only: no Gazebo window |
@@ -133,18 +133,18 @@ The Fortress window opens with a close-up camera on the robot. To change the vie
 ```
 clair_agent/                the ROS 2 package (package.xml, setup.py)
 ├── clair_agent/            the Python code
-│   ├── main.py             START HERE: robots and Policies by name; builds the Agent
+│   ├── main.py             START HERE: robots and planners by name; builds the Agent
 │   ├── core/               one abstract base class per concept, and the Agent loop
 │   ├── states/             what each problem needs to know; goals too (plain data)
 │   ├── state_estimators/   work out the State from the Observations
-│   ├── planners/           find a Policy that leads from a State to the goal
+│   ├── planners/           find a Policy that leads from a State to the goal; one factory per problem
 │   ├── policies/           which Action to do in each State
 │   ├── actions/            what a Policy can ask for (plain data)
 │   ├── skills/             what the hardware can do, through Drivers
 │   ├── drivers/            the only code that commands the hardware
 │   ├── sensors/            read the robot and return Observations
 │   ├── observations/       what the Sensors report (plain data)
-│   ├── robots/             one file per robot: its Driver, Skills and Sensors
+│   ├── robots/             one factory per robot: its Driver, Sensors, and the Skill for each Action
 │   └── ros/                ROS plumbing: the node that runs an Agent, launch helpers
 ├── config/                 dance.yaml (the choreography), gui.config (the Gazebo view)
 ├── launch/                 agent, turtlebot3_classic and turtlebot3_fortress launch files
@@ -180,18 +180,19 @@ ScriptedDancePolicy --Action--> Agent --start--> TurnInPlaceSkill --set_velocity
 | Sensor | `core/sensor.py`, ROS helper `sensors/topic_sensor.py` | `OdometrySensor`, `RGBCamera` | `sensors/odometry.py`, `sensors/camera.py` |
 | Clock (a Sensor) | `sensors/clock.py` | `RosClockSensor` | `sensors/ros_clock.py` |
 | Observation | `core/observation.py` | `OdometryObservation`, `RGBObservation`, `ClockObservation` | `observations/odometry.py`, `observations/camera.py`, `observations/clock.py` |
-| Robot | `core/robot.py` | TurtleBot3 | `robots/turtlebot3.py` |
+| Robot | `core/robot.py` | made by `TurtleBot3Factory` | `robots/turtlebot3.py` |
+| RobotFactory | `core/robot_factory.py` | `TurtleBot3Factory` | `robots/turtlebot3.py` |
+| PlannerFactory | `core/planner_factory.py` | `DancePlannerFactory` | `planners/dance.py` |
 
-Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with an
-algorithm and its goal, and `ros/node.py` runs the result. `TurtleBot3Driver` is the only code that publishes
-`cmd_vel`.
+Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with a
+Planner, each from its own factory, and `ros/node.py` runs the result. `TurtleBot3Driver` is
+the only code that publishes `cmd_vel`.
 
 Decisions taken where the design document left a choice open:
 
 - The Agent works in **steps**, 20 a second by default (`control_rate_hz`): read every
   Sensor, estimate the State, ask the Policy for its Action, give that to the Skill that
-  accepts it.
-  The Agent has no clock and times nothing.
+  the Robot maps it to. The Agent has no clock and times nothing.
 - The **clock is a Sensor**. The dance's StateEstimator reads it to know when each move
   has lasted long enough. Policies and Skills never see a clock or a Sensor.
 - A **Skill is one thing the hardware can do**, and never waits: `start` begins an Action
@@ -199,8 +200,14 @@ Decisions taken where the design document left a choice open:
   While the Policy keeps returning the same Action, the Skill just keeps running.
 - An **Action belongs to the problem**: it says what should happen and names no Skill,
   Driver or Sensor.
-- Each **Skill lists the Action types it accepts**; those are the only Actions a Policy
-  may use, and the Agent logs them when it starts. Any other Action fails the run.
+- An **Agent is made from two objects**, `Agent(robot, planner)`. The Robot holds everything
+  that depends on the hardware, the Planner everything that depends on the problem.
+- The **Robot maps each Action type to the Skill** that carries it out. Those are the only
+  Actions a Policy may use, and the Agent logs them when it starts. Any other Action fails
+  the run.
+- Robots and Planners are created with the **Abstract Factory** pattern: one `RobotFactory`
+  per robot and one `PlannerFactory` per problem. Another robot or problem is another
+  factory; the Agent and the code that builds it stay the same.
 - A **goal is a State**, as in PDDL: it says what must be true at the end. The run ends
   when `state.satisfies(goal)`.
 - The **Policy says when to plan again**: `Policy.get_action` returning `None` means it does
@@ -232,7 +239,7 @@ cd clair_agent && python3 -m pytest test        # no ROS or simulator needed
 The tests drive the Agent with a fake Driver and clock and cover the full
 State → Policy → Action → Skill → Driver path, planning again, velocity clamping, cancellation, repeat
 runs, failure reporting, choreography parsing and the Robot bundle.
-`test_ros_wiring.py` needs ROS: it checks that every robot and Policy listed in
+`test_ros_wiring.py` needs ROS: it checks that every robot and planner listed in
 `main.py` builds, and runs in CI's ROS 2 build job (it is skipped without ROS).
 
 ## Development workflow

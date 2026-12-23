@@ -11,13 +11,13 @@ All code lives in `clair_agent/clair_agent/`. Three rules cover where everything
 
 | I want to... | Write | In | Then |
 | --- | --- | --- | --- |
-| Run my algorithm | a `State`, a `StateEstimator`, a `Planner` and a `Policy` | `states/`, `state_estimators/`, `planners/`, `policies/` | add it to `POLICIES` in `main.py` |
+| Run my algorithm | a `State`, a `StateEstimator`, a `Policy`, and a `Planner` with its `PlannerFactory` | `states/`, `state_estimators/`, `policies/`, `planners/` | add the factory to `PLANNERS` in `main.py` |
 | Ask the robot for something new | an `Action` dataclass | `actions/<kind>.py` | write a Skill that executes it |
-| Carry out an Action | a `Skill` subclass | `skills/<kind>.py` | give it to a robot in `robots/<robot>.py` |
+| Carry out an Action | a `Skill` subclass | `skills/<kind>.py` | add it to a robot's map in `robots/<robot>.py` |
 | Read a new sensor | a `Sensor` subclass and its `Observation` | `sensors/<name>.py`, `observations/<name>.py` | give it to a robot in `robots/<robot>.py` |
 | Use another time source | a `ClockSensor` subclass | `sensors/<name>_clock.py` | give it to a robot instead of its current clock |
 | Command new hardware | a `Driver` subclass | `drivers/<robot>.py` | use it in `robots/<robot>.py` |
-| Support a new robot | a `build(node)` function | `robots/<robot>.py` | add it to `ROBOTS` in `main.py` |
+| Support a new robot | a `RobotFactory` subclass | `robots/<robot>.py` | add it to `ROBOTS` in `main.py` |
 
 `core/`, `states/`, `state_estimators/`, `planners/`, `policies/`, `actions/`,
 `observations/` and `skills/` must not import ROS.
@@ -84,8 +84,9 @@ class DriveForwardPolicy(Policy):
 
 ```python
 # clair_agent/clair_agent/planners/drive_forward.py
-from clair_agent.core import Planner
+from clair_agent.core import Planner, PlannerFactory
 from clair_agent.policies.drive_forward import DriveForwardPolicy
+from clair_agent.state_estimators.distance import DistanceEstimator
 from clair_agent.states.distance import DistanceState
 
 
@@ -93,27 +94,36 @@ class DriveForwardPlanner(Planner):
 
     def get_policy(self, state: DistanceState, goal: DistanceState) -> DriveForwardPolicy:
         return DriveForwardPolicy()
+
+
+class DriveForwardFactory(PlannerFactory):
+    """Creates the parts of this problem. They all use DistanceState."""
+
+    def __init__(self, metres: float):
+        self.metres = metres
+
+    def create_state_estimator(self) -> DistanceEstimator:
+        return DistanceEstimator()
+
+    def create_planner(self) -> DriveForwardPlanner:
+        return DriveForwardPlanner(self.create_state_estimator())
+
+    def create_goal(self) -> DistanceState:
+        return DistanceState(metres=self.metres)
 ```
 
-Give it a name in `main.py`, with its goal:
+Give the factory a name in `main.py`:
 
 ```python
-from clair_agent.planners.drive_forward import DriveForwardPlanner
-from clair_agent.state_estimators.distance import DistanceEstimator
-from clair_agent.states.distance import DistanceState
+from clair_agent.planners.drive_forward import DriveForwardFactory
 
-
-def drive_one_metre(node: Node) -> Algorithm:
-    return DistanceEstimator(), DriveForwardPlanner(), DistanceState(metres=1.0)
-
-
-POLICIES = {
+PLANNERS = {
     'dance': dance,
-    'drive_one_metre': drive_one_metre,
+    'drive_one_metre': lambda node: DriveForwardFactory(metres=1.0),
 }
 ```
 
-Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
+Run it with `scripts/run_mvp.sh planner:=drive_one_metre`.
 
 - What an estimator can read: `observation.get('<sensor name>')`, or
   `observation.find(<type>)`, which finds a reading whatever the robot calls its Sensor.
@@ -121,14 +131,14 @@ Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
   (a `ClockObservation`: `time` in seconds), `'odom'` (an `OdometryObservation`: `x`, `y`,
   `yaw`, `linear`, `angular`) and, with `use_camera:=true`, `'rgb_camera'` (an
   `RGBObservation` holding a height × width × 3 image).
-- What a Policy can return: an Action that one of the robot's Skills accepts; the Agent
-  logs that list when it starts. Speeds are capped at the robot's limits by its Driver.
+- What a Policy can return: an Action that is in the robot's map; the Agent logs that list
+  when it starts. Speeds are capped at the robot's limits by its Driver.
 - To do something for a set time, let the estimator read the clock. The dance does this:
   `state_estimators/dance.py` counts the finished moves, with the durations from
   `config/dance.yaml`, and `policies/dance.py` maps that number to a move. Times are as
   precise as one step: raise `control_rate_hz` for finer timing.
-- If your algorithm needs settings, read them in its function in `main.py` with
-  `node.declare_parameter(...)`, as `dance()` does.
+- If your algorithm needs settings, write a function in `main.py` that reads them with
+  `node.declare_parameter(...)` and returns the factory, as `dance()` does.
 - Do not import ROS in these files, and do not write the words `cmd_vel`, `Twist` or
   `publish` in a Policy file; the architecture check rejects them.
 
@@ -150,10 +160,11 @@ The Agent waits for the Planner and stops the robot while it plans.
 
 An Action is plain data and belongs to the problem: it says what should happen, without
 naming a Skill, a Driver or a Sensor. A Skill is one thing the robot's hardware can do,
-such as closing its gripper. It lists the Action types it accepts in `actions`.
+such as closing its gripper. The two do not know each other: the **robot** has a map that
+says which Skill carries out each type of Action.
 
-When the Policy returns a new Action, the Agent calls `start` on the first Skill that
-accepts it. While the Policy keeps returning that Action, the Agent checks `status` at
+When the Policy returns a new Action, the Agent finds its Skill in the robot's map and
+calls `start`. While the Policy keeps returning that Action, the Agent checks `status` at
 every step and calls `update` as long as the Skill is running. When the Policy moves on to
 an Action of another Skill, or the run ends, the Agent calls the old Skill's `stop`. The
 Skill never sees the clock or any other Sensor.
@@ -179,8 +190,6 @@ from clair_agent.drivers import GripperDriver
 
 class GripperSkill(Skill):
 
-    actions = (GripAction,)
-
     def __init__(self, driver: GripperDriver, name: str = 'gripper'):
         super().__init__(name, [driver])
         self.driver = driver
@@ -197,6 +206,9 @@ class GripperSkill(Skill):
         self._started = False
         super().stop()
 ```
+
+Add the pair to the map of every robot that has a gripper ([A robot](#a-robot)):
+`GripAction: GripperSkill(gripper_driver)`. An Action that is not in the map fails the run.
 
 To close the gripper and give it a second, let the State change one second after the
 gripper started to close; until then the Policy keeps returning `GripAction(close=True)`.
@@ -278,7 +290,7 @@ class BatterySensor(TopicSensor):
                                   percentage=msg.percentage)
 ```
 
-Add it to a robot's `build()` (next section). StateEstimators then read it with
+Add it to a robot's `create_sensors()` (next section). StateEstimators then read it with
 `observation.get('battery')`. The Agent waits until **every** Sensor has data before it
 starts, so only attach Sensors whose topic the robot or simulation really publishes.
 
@@ -307,15 +319,17 @@ class RtcClockSensor(ClockSensor):
 
 ## A robot
 
-A robot file picks the Driver(s), Skills and Sensors, and reads the robot's own ROS
-parameters. Only the chosen robot's `build()` runs, so two robot files can use the same
+A robot file has one `RobotFactory`. It reads the robot's own ROS parameters and creates
+the parts that must fit the same hardware: the Skills with their Driver(s), and the
+Sensors. Only the chosen robot's factory is created, so two robot files can use the same
 parameter names.
 
 ```python
 # clair_agent/clair_agent/robots/my_robot.py
 from rclpy.node import Node
 
-from clair_agent.core import Robot
+from clair_agent.actions import ArcAction, DriveAction, RotateAction, StopAction
+from clair_agent.core import RobotFactory
 from clair_agent.drivers.my_robot import MyRobotDriver
 from clair_agent.sensors.odometry import OdometrySensor
 from clair_agent.sensors.ros_clock import RosClockSensor
@@ -323,30 +337,42 @@ from clair_agent.skills import (
     DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
 
 
-def build(node: Node) -> Robot:
-    topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
-    driver = MyRobotDriver(node, topic)
-    return Robot(name='My robot',
-                 skills=[DriveStraightSkill(driver), TurnInPlaceSkill(driver),
-                         DriveArcSkill(driver), StandStillSkill(driver)],
-                 sensors=[RosClockSensor(node), OdometrySensor(node, 'odom')])
+class MyRobotFactory(RobotFactory):
+
+    name = 'My robot'
+
+    def __init__(self, node: Node):
+        self.node = node
+        self.topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
+
+    def create_skill_map(self):
+        driver = MyRobotDriver(self.node, self.topic)
+        return {
+            DriveAction: DriveStraightSkill(driver),
+            RotateAction: TurnInPlaceSkill(driver),
+            ArcAction: DriveArcSkill(driver),
+            StopAction: StandStillSkill(driver),
+        }
+
+    def create_sensors(self):
+        return [RosClockSensor(self.node), OdometrySensor(self.node, 'odom')]
 ```
 
 Give it a name in `main.py`:
 
 ```python
-from clair_agent.robots import my_robot, turtlebot3
+from clair_agent.robots.my_robot import MyRobotFactory
 
 ROBOTS = {
-    'turtlebot3': turtlebot3.build,
-    'my_robot': my_robot.build,
+    'turtlebot3': TurtleBot3Factory,
+    'my_robot': MyRobotFactory,
 }
 ```
 
 With the robot or its simulation already running, start the Agent with
-`ros2 launch clair_agent agent.launch.py robot:=my_robot policy:=dance`. The launch files
+`ros2 launch clair_agent agent.launch.py robot:=my_robot planner:=dance`. The launch files
 run on simulation time; on real hardware, use
-`ros2 run clair_agent agent --ros-args -p robot:=my_robot -p policy:=dance` instead.
+`ros2 run clair_agent agent --ros-args -p robot:=my_robot -p planner:=dance` instead.
 
 A wheeled base that accepts ROS velocity commands can reuse the Skills in
 `skills/base_motion.py`, every existing base-motion Action and every algorithm written

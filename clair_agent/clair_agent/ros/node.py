@@ -3,7 +3,7 @@
 
 """The ROS node that runs an Agent: build it, wait for the robot, run, reset, stop.
 
-Shared by every robot and Policy. ``main.py`` decides what gets built; this file only
+Shared by every robot and Planner. ``main.py`` decides what gets built; this file only
 runs it. The robot is always stopped before the node exits, including on Ctrl-C.
 """
 
@@ -18,10 +18,10 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Empty
 
-from clair_agent.core import Agent, ExecutionStatus, Robot, State
+from clair_agent.core import Agent, ExecutionStatus, State
 from clair_agent.observations import OdometryObservation
 
-BuildAgent = Callable[[Node], Tuple[Agent, Robot, State]]
+BuildAgent = Callable[[Node], Tuple[Agent, State]]
 
 
 class AgentNode(Node):
@@ -45,7 +45,8 @@ class AgentNode(Node):
             raise ValueError(
                 f'unknown reset_service_type {self.reset_service_type!r}')
 
-        self.agent, self.robot, self.goal = build_agent(self)
+        self.agent, self.goal = build_agent(self)
+        self.robot = self.agent.robot
 
     def wait_until_ready(self, stop: threading.Event) -> bool:
         """Wait until every Driver is connected and every Sensor, the clock too, has data."""

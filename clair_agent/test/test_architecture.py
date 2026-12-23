@@ -15,7 +15,8 @@ from clair_agent.core import (
 from clair_agent.drivers import DifferentialDriveDriver
 from clair_agent.policies import DanceStep, ScriptedDancePolicy, parse_choreography
 from clair_agent.sensors.clock import ClockSensor
-from clair_agent.skills import BaseMotionSkill
+from clair_agent.skills import (
+    DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
 
 DANCE_YAML = os.path.join(os.path.dirname(__file__), '..', 'config', 'dance.yaml')
 
@@ -80,6 +81,12 @@ class WaveSkill(Skill):
         super().stop()
 
 
+def base_skills(driver):
+    """What the TurtleBot3 can do, on a fake Driver."""
+    return [DriveStraightSkill(driver), TurnInPlaceSkill(driver),
+            DriveArcSkill(driver), StandStillSkill(driver)]
+
+
 class Scripted(Policy):
     """Returns the given Actions, one per step, then None."""
 
@@ -94,7 +101,7 @@ def make_agent(steps, step_seconds=0.1, driver=None):
     """The dance on a fake robot; each Agent step moves the fake clock forward."""
     clock = FakeClock()
     driver = driver or FakeDriver()
-    agent = Agent(ScriptedDancePolicy(steps), [BaseMotionSkill(driver)], [clock])
+    agent = Agent(ScriptedDancePolicy(steps), base_skills(driver), [clock])
     return agent, driver, clock, (lambda: clock.advance(step_seconds))
 
 
@@ -169,13 +176,13 @@ def test_agent_can_run_again_after_reset():
 
 def test_action_without_a_skill_fails_and_stops():
     driver = FakeDriver()
-    agent = Agent(Scripted(Wave()), [BaseMotionSkill(driver)])
+    agent = Agent(Scripted(Wave()), base_skills(driver))
     report = agent.run(lambda: None)
 
     assert report.status is ExecutionStatus.FAILED
     assert 'no skill can execute Wave' in report.message
     assert 'DriveAction, RotateAction, ArcAction, StopAction' in report.message
-    assert driver.commands == [(0.0, 0.0)]
+    assert set(driver.commands) == {(0.0, 0.0)}  # only stops, one from each Skill
 
 
 def test_driver_error_is_reported_as_failure():
@@ -206,7 +213,7 @@ def test_a_driver_that_cannot_even_stop_is_reported_not_raised():
 
 def test_the_agent_needs_no_clock_but_the_dance_does():
     agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
-                  [BaseMotionSkill(FakeDriver())])
+                  base_skills(FakeDriver()))
     with pytest.raises(RuntimeError, match='needs a clock Sensor'):
         agent.run(lambda: None)
 
@@ -227,17 +234,18 @@ def test_a_policy_times_itself_by_reading_the_clock():
             return None
 
     clock, driver = FakeClock(), FakeDriver()
-    agent = Agent(DriveThenTurn(), [BaseMotionSkill(driver)], [clock])
+    agent = Agent(DriveThenTurn(), base_skills(driver), [clock])
     report = agent.run(lambda: clock.advance(0.5))
     assert report.ok
-    assert driver.commands[:6] == [(0.15, 0.0)] * 4 + [(0.0, 1.0)] * 2
+    # Driving and turning are two Skills, so the first is stopped before the second starts.
+    assert driver.commands[:7] == [(0.15, 0.0)] * 4 + [(0.0, 0.0)] + [(0.0, 1.0)] * 2
     assert clock.t == pytest.approx(3.0)
 
 
 def test_moving_to_another_skill_stops_the_previous_one():
     base, wave = FakeDriver(), WaveSkill()
     policy = Scripted(DriveAction(linear=0.1), Wave())
-    Agent(policy, [BaseMotionSkill(base), wave]).run(lambda: None)
+    Agent(policy, [DriveStraightSkill(base), wave]).run(lambda: None)
     assert base.commands[:2] == [(0.1, 0.0), (0.0, 0.0)]  # stopped before the wave
     assert wave.started == [Wave()]
 
@@ -265,9 +273,23 @@ def test_a_skill_that_fails_while_running_ends_the_run():
     assert wave.status() is SkillStatus.IDLE  # stopped
 
 
+@pytest.mark.parametrize('action, skill_name', [
+    (DriveAction(linear=0.1), 'drive_straight'),
+    (RotateAction(angular=1.0), 'turn_in_place'),
+    (ArcAction(linear=0.1, angular=1.0), 'drive_arc'),
+    (StopAction(), 'stand_still'),
+])
+def test_each_thing_the_base_can_do_is_its_own_skill(action, skill_name):
+    driver = FakeDriver()
+    agent = Agent(Scripted(action), base_skills(driver))
+    assert [s.name for s in agent.skills if s.can_execute(action)] == [skill_name]
+    assert agent.run(lambda: None).ok
+    assert driver.commands[0] == (action.linear, action.angular)
+
+
 def test_base_motion_resends_its_velocity_until_it_is_stopped():
     driver = FakeDriver()
-    skill = BaseMotionSkill(driver)
+    skill = DriveStraightSkill(driver)
     assert skill.status() is SkillStatus.IDLE
     skill.start(DriveAction(linear=0.1))
     skill.update()
@@ -279,7 +301,7 @@ def test_base_motion_resends_its_velocity_until_it_is_stopped():
 
 def test_the_skills_decide_which_actions_a_policy_may_use():
     agent = Agent(ScriptedDancePolicy([DanceStep(StopAction(), 1.0)]),
-                  [BaseMotionSkill(FakeDriver()), WaveSkill()])
+                  [*base_skills(FakeDriver()), WaveSkill()])
     assert agent.available_actions == [
         DriveAction, RotateAction, ArcAction, StopAction, Wave]
 

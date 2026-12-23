@@ -136,7 +136,7 @@ For this project, the MVP is a **TurtleBot3 performing a dance in Gazebo through
 - One simulated TurtleBot3 in a simple Gazebo world.
 - One Agent with a deterministic, scripted dance Policy.
 - A small set of base-motion Actions, such as driving forward, rotating, and stopping.
-- A motion Skill backed by a TurtleBot3 differential-drive Driver.
+- Motion Skills, one for each thing the base can do, backed by a TurtleBot3 differential-drive Driver.
 - A defined start, completion condition, and stop behavior.
 - Enough logging to trace each chosen Action to its execution result.
 

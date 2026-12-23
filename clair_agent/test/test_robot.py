@@ -7,7 +7,7 @@ import pytest
 
 from clair_agent.core import Robot, Sensor
 from clair_agent.observations import OdometryObservation
-from clair_agent.skills import BaseMotionSkill
+from clair_agent.skills import DriveStraightSkill
 from test_architecture import FakeClock, FakeDriver
 
 
@@ -30,18 +30,18 @@ class OfflineDriver(FakeDriver):
 def test_drivers_come_from_the_skills_each_listed_once():
     driver = FakeDriver()
     robot = Robot('two skills, one driver',
-                  skills=[BaseMotionSkill(driver, name='a'),
-                          BaseMotionSkill(driver, name='b')])
+                  skills=[DriveStraightSkill(driver, name='a'),
+                          DriveStraightSkill(driver, name='b')])
     assert robot.drivers == [driver]
 
 
 def test_not_ready_names_offline_drivers_and_silent_sensors():
     odom = FakeSensor('odom')
-    robot = Robot('bot', skills=[BaseMotionSkill(OfflineDriver())],
+    robot = Robot('bot', skills=[DriveStraightSkill(OfflineDriver())],
                   sensors=[odom])
     assert robot.not_ready() == ['driver OfflineDriver', "sensor 'odom'"]
 
-    robot.skills = [BaseMotionSkill(FakeDriver())]
+    robot.skills = [DriveStraightSkill(FakeDriver())]
     odom.reading = OdometryObservation(x=1.0)
     assert robot.not_ready() == []
 
@@ -51,7 +51,7 @@ def test_a_clock_that_has_not_started_keeps_the_robot_waiting():
         def now(self):
             return None
 
-    robot = Robot('bot', skills=[BaseMotionSkill(FakeDriver())], sensors=[Stopped()])
+    robot = Robot('bot', skills=[DriveStraightSkill(FakeDriver())], sensors=[Stopped()])
     assert robot.not_ready() == ["sensor 'clock'"]
 
 
@@ -61,8 +61,8 @@ def test_stop_reaches_every_driver_even_if_one_fails():
             raise RuntimeError('link down')
 
     broken, healthy = BrokenDriver(), FakeDriver()
-    robot = Robot('bot', skills=[BaseMotionSkill(broken, name='a'),
-                                 BaseMotionSkill(healthy, name='b')])
+    robot = Robot('bot', skills=[DriveStraightSkill(broken, name='a'),
+                                 DriveStraightSkill(healthy, name='b')])
     with pytest.raises(RuntimeError, match='link down'):
         robot.stop()
     assert healthy.commands == [(0.0, 0.0)]

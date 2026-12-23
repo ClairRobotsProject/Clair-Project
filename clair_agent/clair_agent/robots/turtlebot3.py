@@ -16,7 +16,8 @@ from clair_agent.drivers.turtlebot3 import TurtleBot3Driver
 from clair_agent.sensors.camera import RGBCamera
 from clair_agent.sensors.odometry import OdometrySensor
 from clair_agent.sensors.ros_clock import RosClockSensor
-from clair_agent.skills import BaseMotionSkill
+from clair_agent.skills import (
+    DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
 
 
 def build(node: Node) -> Robot:
@@ -33,5 +34,6 @@ def build(node: Node) -> Robot:
     if use_camera:
         sensors.append(RGBCamera(node, camera_topic))
     return Robot(name=f'TurtleBot3 {model}',
-                 skills=[BaseMotionSkill(driver)],
+                 skills=[DriveStraightSkill(driver), TurnInPlaceSkill(driver),
+                         DriveArcSkill(driver), StandStillSkill(driver)],
                  sensors=sensors)

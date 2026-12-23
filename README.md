@@ -137,7 +137,7 @@ clair_agent/                the ROS 2 package (package.xml, setup.py)
 │   ├── core/               one abstract base class per concept, and the Agent loop
 │   ├── policies/           algorithms: choose the next Action
 │   ├── actions/            what a Policy can ask for (plain data)
-│   ├── skills/             how Actions are carried out, through Drivers
+│   ├── skills/             what the hardware can do, through Drivers
 │   ├── drivers/            the only code that commands the hardware
 │   ├── sensors/            read the robot and return Observations
 │   ├── observations/       what a Policy can see (plain data)
@@ -159,7 +159,7 @@ checks this. Every folder's `__init__.py` says what belongs in it and how to add
 ## How the dance maps onto the architecture
 
 ```
-ScriptedDancePolicy --Action--> Agent --start--> BaseMotionSkill --set_velocity--> TurtleBot3Driver --cmd_vel--> Gazebo
+ScriptedDancePolicy --Action--> Agent --start--> TurnInPlaceSkill --set_velocity--> TurtleBot3Driver --cmd_vel--> Gazebo
         ^                         |
         +------Observation--------+<------ OdometrySensor / RGBCamera <---- odom, camera/image_raw
 ```
@@ -169,7 +169,7 @@ ScriptedDancePolicy --Action--> Agent --start--> BaseMotionSkill --set_velocity-
 | Agent | — | `Agent` | `core/agent.py` |
 | Policy | `core/policy.py` | `ScriptedDancePolicy` | `policies/dance.py` |
 | Action | `core/action.py` | `DriveAction`, `RotateAction`, `ArcAction`, `StopAction` | `actions/base_motion.py` |
-| Skill | `core/skill.py` | `BaseMotionSkill` | `skills/base_motion.py` |
+| Skill | `core/skill.py` | `DriveStraightSkill`, `TurnInPlaceSkill`, `DriveArcSkill`, `StandStillSkill` | `skills/base_motion.py` |
 | Driver | `core/driver.py`, family `drivers/differential_drive.py` | `TurtleBot3Driver` | `drivers/turtlebot3.py` |
 | Sensor | `core/sensor.py`, ROS helper `sensors/topic_sensor.py` | `OdometrySensor`, `RGBCamera` | `sensors/odometry.py`, `sensors/camera.py` |
 | Clock (a Sensor) | `sensors/clock.py` | `RosClockSensor` | `sensors/ros_clock.py` |

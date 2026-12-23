@@ -173,7 +173,7 @@ every step until its clock reading is one second past when it started, then move
 - `start`, `status` and `update` must return quickly; the Agent waits for them.
 - `start` is called once per Action, so it is the place to send a goal ("move to this
   pose"). If the hardware must keep hearing a command, such as a velocity, re-send it in
-  `update`; `BaseMotionSkill` does.
+  `update`; the base-motion Skills do.
 - If the hardware can tell when it is done, return `SUCCEEDED` or `FAILED` from `status`.
   This gripper cannot, so it stays `RUNNING` and the Policy decides when to move on.
 - If something goes wrong, raise an exception or return `FAILED`; the Agent reports the
@@ -288,14 +288,16 @@ from clair_agent.core import Robot
 from clair_agent.drivers.my_robot import MyRobotDriver
 from clair_agent.sensors.odometry import OdometrySensor
 from clair_agent.sensors.ros_clock import RosClockSensor
-from clair_agent.skills import BaseMotionSkill
+from clair_agent.skills import (
+    DriveArcSkill, DriveStraightSkill, StandStillSkill, TurnInPlaceSkill)
 
 
 def build(node: Node) -> Robot:
     topic = node.declare_parameter('cmd_vel_topic', 'cmd_vel').value
     driver = MyRobotDriver(node, topic)
     return Robot(name='My robot',
-                 skills=[BaseMotionSkill(driver)],
+                 skills=[DriveStraightSkill(driver), TurnInPlaceSkill(driver),
+                         DriveArcSkill(driver), StandStillSkill(driver)],
                  sensors=[RosClockSensor(node), OdometrySensor(node, 'odom')])
 ```
 
@@ -315,9 +317,10 @@ With the robot or its simulation already running, start the Agent with
 run on simulation time; on real hardware, use
 `ros2 run clair_agent agent --ros-args -p robot:=my_robot -p policy:=dance` instead.
 
-A wheeled base that accepts ROS velocity commands can reuse `BaseMotionSkill`, every
-existing base-motion Action and every Policy written for the TurtleBot3. A different kind
-of robot, such as an arm, needs its own Actions and Skills, and Policies written for it.
+A wheeled base that accepts ROS velocity commands can reuse the Skills in
+`skills/base_motion.py`, every existing base-motion Action and every Policy written for
+the TurtleBot3. A different kind of robot, such as an arm, needs its own Actions and
+Skills, and Policies written for it.
 
 ## Before you commit
 

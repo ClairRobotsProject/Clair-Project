@@ -12,7 +12,7 @@ from .action import Action
 from .observation import CompositeObservation
 from .policy import Policy
 from .sensor import Sensor
-from .skill import ExecutionStatus, Skill
+from .skill import ExecutionStatus, Skill, SkillStatus
 
 
 @dataclass
@@ -31,7 +31,8 @@ class Agent:
     """Runs the control cycle, one step at a time: observe -> Policy -> Skill.
 
     At every step the Agent reads every Sensor, asks the Policy for an Action, and
-    hands that Action to the Skill that accepts it. The Agent never reads a clock
+    starts the Skill that accepts it. While the Policy keeps returning the same Action,
+    the Skill keeps running and is not started again. The Agent never reads a clock
     and never times anything: a Policy that cares about time reads the robot's
     clock Sensor like any other Sensor and decides when to change its Action.
 
@@ -97,7 +98,8 @@ class Agent:
                         f'no skill can execute {action.name}; the skills accept: {accepted}')
                     self.log.error(report.message)
                     break
-                if action is not current and action != current:
+                is_new = action is not current and action != current
+                if is_new:
                     report.actions.append(action)
                     self.log.info(
                         f'[{len(report.actions)}] policy -> {action} -> skill {skill.name!r}')
@@ -106,7 +108,12 @@ class Agent:
                     self._stop(active)
                 active = skill
                 try:
-                    skill.execute(action)
+                    if is_new:
+                        skill.start(action)
+                    elif skill.status() is SkillStatus.RUNNING:
+                        skill.update()
+                    if skill.status() is SkillStatus.FAILED:
+                        raise RuntimeError(f'could not carry out {action}')
                 except Exception as exc:
                     report.status = ExecutionStatus.FAILED
                     report.message = f'{skill.name} failed: {exc}'

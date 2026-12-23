@@ -117,11 +117,15 @@ Run it with `scripts/run_mvp.sh policy:=drive_one_metre`.
 
 ## An Action and the Skill that carries it out
 
-An Action is plain data: a command for right now. A Skill lists the Action types it
-accepts in `actions` and applies one Action through its Drivers in `execute`. At every
-step the Agent gives the Policy's Action to the first Skill that accepts it. When the
-Policy moves on to an Action of another Skill, or the run ends, the Agent calls the old
-Skill's `stop`. The Skill never sees the clock or any other Sensor.
+An Action is plain data and belongs to the problem: it says what should happen, without
+naming a Skill, a Driver or a Sensor. A Skill is one thing the robot's hardware can do,
+such as closing its gripper. It lists the Action types it accepts in `actions`.
+
+When the Policy returns a new Action, the Agent calls `start` on the first Skill that
+accepts it. While the Policy keeps returning that Action, the Agent checks `status` at
+every step and calls `update` as long as the Skill is running. When the Policy moves on to
+an Action of another Skill, or the run ends, the Agent calls the old Skill's `stop`. The
+Skill never sees the clock or any other Sensor.
 
 ```python
 # clair_agent/clair_agent/actions/gripper.py
@@ -138,7 +142,7 @@ class GripAction(Action):
 ```python
 # clair_agent/clair_agent/skills/gripper.py
 from clair_agent.actions.gripper import GripAction
-from clair_agent.core import Skill
+from clair_agent.core import Skill, SkillStatus
 from clair_agent.drivers import GripperDriver
 
 
@@ -149,18 +153,31 @@ class GripperSkill(Skill):
     def __init__(self, driver: GripperDriver, name: str = 'gripper'):
         super().__init__(name, [driver])
         self.driver = driver
+        self._started = False
 
-    def execute(self, action: GripAction) -> None:
+    def start(self, action: GripAction) -> None:
         self.driver.set_closed(action.close)
+        self._started = True
+
+    def status(self) -> SkillStatus:
+        return SkillStatus.RUNNING if self._started else SkillStatus.IDLE
+
+    def stop(self) -> None:
+        self._started = False
+        super().stop()
 ```
 
 To close the gripper and give it a second, a Policy returns `GripAction(close=True)` at
 every step until its clock reading is one second past when it started, then moves on.
 
-- `execute` must return quickly: send the command and return. It is called again at
-  every step while the Policy keeps returning the Action, so make it safe to repeat.
-- If something goes wrong, raise an exception; the Agent reports the Action as failed
-  and stops the robot.
+- `start`, `status` and `update` must return quickly; the Agent waits for them.
+- `start` is called once per Action, so it is the place to send a goal ("move to this
+  pose"). If the hardware must keep hearing a command, such as a velocity, re-send it in
+  `update`; `BaseMotionSkill` does.
+- If the hardware can tell when it is done, return `SUCCEEDED` or `FAILED` from `status`.
+  This gripper cannot, so it stays `RUNNING` and the Policy decides when to move on.
+- If something goes wrong, raise an exception or return `FAILED`; the Agent reports the
+  Action as failed and stops the robot.
 - A Skill talks to hardware only through its Drivers, so it needs no ROS.
 
 ## A Driver

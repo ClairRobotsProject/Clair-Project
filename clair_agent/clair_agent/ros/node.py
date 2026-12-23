@@ -18,10 +18,10 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from std_srvs.srv import Empty
 
-from clair_agent.core import Agent, ExecutionStatus, Robot
+from clair_agent.core import Agent, ExecutionStatus, Robot, State
 from clair_agent.observations import OdometryObservation
 
-BuildAgent = Callable[[Node], Tuple[Agent, Robot]]
+BuildAgent = Callable[[Node], Tuple[Agent, Robot, State]]
 
 
 class AgentNode(Node):
@@ -29,7 +29,7 @@ class AgentNode(Node):
     def __init__(self, build_agent: BuildAgent):
         super().__init__('agent')
         self.runs = self.declare_parameter('runs', 1).value
-        # How often the Agent asks the Policy for an Action (and re-sends commands).
+        # How often the Agent takes a step (and re-sends commands).
         self.step_period = 1.0 / self.declare_parameter('control_rate_hz', 20.0).value
         self.startup_timeout = self.declare_parameter('startup_timeout', 60.0).value
         # Service called between runs to put the robot back at its start pose.
@@ -45,7 +45,7 @@ class AgentNode(Node):
             raise ValueError(
                 f'unknown reset_service_type {self.reset_service_type!r}')
 
-        self.agent, self.robot = build_agent(self)
+        self.agent, self.robot, self.goal = build_agent(self)
 
     def wait_until_ready(self, stop: threading.Event) -> bool:
         """Wait until every Driver is connected and every Sensor, the clock too, has data."""
@@ -113,7 +113,8 @@ class AgentNode(Node):
             self.agent.reset()
             self.get_logger().info(f'=== run {run}/{self.runs} ===')
             self.log_pose('start')
-            report = self.agent.run(pace=lambda: time.sleep(self.step_period))
+            report = self.agent.run(
+                self.goal, pace=lambda: time.sleep(self.step_period))
             self.log_pose('end')
             self.get_logger().info(
                 f'run {run}: {report.status.value} - {report.message}')

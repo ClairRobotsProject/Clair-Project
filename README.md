@@ -15,7 +15,7 @@ files, drivers and simulators first, and wiring every new robot together by hand
 Clair-Project puts a small, robot-independent Python layer on top of ROS 2, so the
 research code only decides *what* to do and the framework handles *how*:
 
-- **Research code needs no ROS.** Policies, Actions and Observations are plain Python;
+- **Research code needs no ROS.** States, Planners, Policies and Actions are plain Python;
   only Drivers and Sensors talk to ROS, and CI checks that this boundary holds.
 - **Swap the robot, keep the code.** A new robot means a new Driver, not a new Agent;
   the next step, a UR arm, will reuse the same core classes.
@@ -135,12 +135,15 @@ clair_agent/                the ROS 2 package (package.xml, setup.py)
 ├── clair_agent/            the Python code
 │   ├── main.py             START HERE: robots and Policies by name; builds the Agent
 │   ├── core/               one abstract base class per concept, and the Agent loop
-│   ├── policies/           algorithms: choose the next Action
+│   ├── states/             what each problem needs to know; goals too (plain data)
+│   ├── state_estimators/   work out the State from the Observations
+│   ├── planners/           find a Policy that leads from a State to the goal
+│   ├── policies/           which Action to do in each State
 │   ├── actions/            what a Policy can ask for (plain data)
 │   ├── skills/             what the hardware can do, through Drivers
 │   ├── drivers/            the only code that commands the hardware
 │   ├── sensors/            read the robot and return Observations
-│   ├── observations/       what a Policy can see (plain data)
+│   ├── observations/       what the Sensors report (plain data)
 │   ├── robots/             one file per robot: its Driver, Skills and Sensors
 │   └── ros/                ROS plumbing: the node that runs an Agent, launch helpers
 ├── config/                 dance.yaml (the choreography), gui.config (the Gazebo view)
@@ -151,22 +154,25 @@ scripts/                    install, run, and the checks CI runs
 docs/                       the design document and the guide to extending the code
 ```
 
-`core/`, `policies/`, `actions/`, `skills/` and `observations/` contain no ROS code; CI
-checks this. Every folder's `__init__.py` says what belongs in it and how to add one.
+`core/`, `states/`, `state_estimators/`, `planners/`, `policies/`, `actions/`, `skills/`
+and `observations/` contain no ROS code; CI checks this. Every folder's `__init__.py` says what belongs in it and how to add one.
 
-**To add a Policy, Skill, Sensor or robot, follow [docs/extending.md](docs/extending.md).**
+**To add an algorithm, Skill, Sensor or robot, follow [docs/extending.md](docs/extending.md).**
 
 ## How the dance maps onto the architecture
 
 ```
 ScriptedDancePolicy --Action--> Agent --start--> TurnInPlaceSkill --set_velocity--> TurtleBot3Driver --cmd_vel--> Gazebo
-        ^                         |
-        +------Observation--------+<------ OdometrySensor / RGBCamera <---- odom, camera/image_raw
+        ^
+        +--State-- DanceStateEstimator <--Observation-- RosClockSensor / OdometrySensor / RGBCamera
 ```
 
 | Concept | Abstract base | MVP class | File |
 | --- | --- | --- | --- |
 | Agent | — | `Agent` | `core/agent.py` |
+| State | `core/state.py` | `DanceState` | `states/dance.py` |
+| StateEstimator | `core/state_estimator.py` | `DanceStateEstimator` | `state_estimators/dance.py` |
+| Planner | `core/planner.py` | `DancePlanner` | `planners/dance.py` |
 | Policy | `core/policy.py` | `ScriptedDancePolicy` | `policies/dance.py` |
 | Action | `core/action.py` | `DriveAction`, `RotateAction`, `ArcAction`, `StopAction` | `actions/base_motion.py` |
 | Skill | `core/skill.py` | `DriveStraightSkill`, `TurnInPlaceSkill`, `DriveArcSkill`, `StandStillSkill` | `skills/base_motion.py` |
@@ -176,18 +182,18 @@ ScriptedDancePolicy --Action--> Agent --start--> TurnInPlaceSkill --set_velocity
 | Observation | `core/observation.py` | `OdometryObservation`, `RGBObservation`, `ClockObservation` | `observations/odometry.py`, `observations/camera.py`, `observations/clock.py` |
 | Robot | `core/robot.py` | TurtleBot3 | `robots/turtlebot3.py` |
 
-Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with a Policy,
-and `ros/node.py` runs the result. `TurtleBot3Driver` is the only code that publishes
+Paths are relative to `clair_agent/clair_agent/`. `main.py` pairs a Robot with an
+algorithm and its goal, and `ros/node.py` runs the result. `TurtleBot3Driver` is the only code that publishes
 `cmd_vel`.
 
 Decisions taken where the design document left a choice open:
 
 - The Agent works in **steps**, 20 a second by default (`control_rate_hz`): read every
-  Sensor, ask the Policy for the Action to do now, give it to the Skill that accepts it.
+  Sensor, estimate the State, ask the Policy for its Action, give that to the Skill that
+  accepts it.
   The Agent has no clock and times nothing.
-- The **clock is a Sensor**. Timing is the Policy's job: the dance reads the clock
-  Sensor's reading to know when each move has lasted long enough. Skills never see a
-  clock or a Sensor.
+- The **clock is a Sensor**. The dance's StateEstimator reads it to know when each move
+  has lasted long enough. Policies and Skills never see a clock or a Sensor.
 - A **Skill is one thing the hardware can do**, and never waits: `start` begins an Action
   and returns, `status` says whether it is running, succeeded or failed, `stop` ends it.
   While the Policy keeps returning the same Action, the Skill just keeps running.
@@ -195,8 +201,12 @@ Decisions taken where the design document left a choice open:
   Driver or Sensor.
 - Each **Skill lists the Action types it accepts**; those are the only Actions a Policy
   may use, and the Agent logs them when it starts. Any other Action fails the run.
-- An Agent holds **one** Policy. `Policy.get_action` returning `None` ends the run.
-- The Agent hands the Policy a `CompositeObservation` holding the latest reading of
+- A **goal is a State**, as in PDDL: it says what must be true at the end. The run ends
+  when `state.satisfies(goal)`.
+- The **Policy says when to plan again**: `Policy.get_action` returning `None` means it does
+  not know the State. The Agent stops the robot and asks the Planner for a new Policy. If
+  there is none, the run fails.
+- The Agent hands the StateEstimator a `CompositeObservation` holding the latest reading of
   every Sensor by name; a Sensor with no data yet reads as `None`.
 - The TurtleBot3's clock Sensor follows **simulation time**, so the dance is the same at
   any real-time factor. Each move lasts its duration to within one step (1/20 s).
@@ -220,7 +230,7 @@ cd clair_agent && python3 -m pytest test        # no ROS or simulator needed
 ```
 
 The tests drive the Agent with a fake Driver and clock and cover the full
-Policy → Action → Skill → Driver path, velocity clamping, cancellation, repeat
+State → Policy → Action → Skill → Driver path, planning again, velocity clamping, cancellation, repeat
 runs, failure reporting, choreography parsing and the Robot bundle.
 `test_ros_wiring.py` needs ROS: it checks that every robot and Policy listed in
 `main.py` builds, and runs in CI's ROS 2 build job (it is skipped without ROS).

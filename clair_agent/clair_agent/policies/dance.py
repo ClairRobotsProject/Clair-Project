@@ -1,17 +1,17 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Scripted dance: base-motion Actions held for set times, timed with the clock Sensor."""
+"""Scripted dance: one base-motion Action for each move of a choreography."""
 
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, Optional
 
 import yaml
 
 from clair_agent.actions import (
     ArcAction, BaseMotionAction, DriveAction, RotateAction, StopAction)
-from clair_agent.core import Action, CompositeObservation, Policy
-from clair_agent.observations import ClockObservation
+from clair_agent.core import Action, Policy
+from clair_agent.states import DanceState
 
 
 @dataclass(frozen=True)
@@ -27,53 +27,23 @@ class DanceStep:
 
 
 class ScriptedDancePolicy(Policy):
-    """Plays a choreography, timing each step with the robot's clock Sensor.
-
-    At every step it returns the current move's Action. It moves on once the clock
-    reading shows the move has lasted its ``duration``, and returns ``None`` after
-    the last one. Steps follow a schedule, so small delays do not add up.
-    """
+    """Plays a choreography: the number of moves done decides which move comes now."""
 
     def __init__(self, steps: Iterable[DanceStep]):
         self._steps: List[DanceStep] = list(steps)
         if not self._steps:
             raise ValueError('choreography is empty')
-        self.reset()
 
-    def get_action(self, observation: CompositeObservation) -> Optional[Action]:
-        clock = observation.find(ClockObservation)
-        if clock is None:
-            raise RuntimeError('the dance needs a clock Sensor on the robot')
-        if self._step_start is None:
-            self._step_start = clock.time
-        while (self._index < len(self._steps)
-               and clock.time - self._step_start + 1e-9 >= self._steps[self._index].duration):
-            self._step_start += self._steps[self._index].duration
-            self._index += 1
-        if self._index >= len(self._steps):
+    def get_action(self, state: DanceState) -> Optional[Action]:
+        if not 0 <= state.moves_done < len(self._steps):
             return None
-        return self._steps[self._index].action
+        return self._steps[state.moves_done].action
 
-    def reset(self) -> None:
-        self._index = 0
-        self._step_start: Optional[float] = None
 
-    @property
-    def steps(self) -> Tuple[DanceStep, ...]:
-        return tuple(self._steps)
-
-    def __len__(self) -> int:
-        return len(self._steps)
-
-    @property
-    def total_duration(self) -> float:
-        return sum(step.duration for step in self._steps)
-
-    @classmethod
-    def from_yaml(cls, path: str) -> 'ScriptedDancePolicy':
-        with open(path) as f:
-            data = yaml.safe_load(f)
-        return cls(parse_choreography(data))
+def load_choreography(path: str) -> List[DanceStep]:
+    """Read the steps from a YAML file such as ``config/dance.yaml``."""
+    with open(path) as f:
+        return parse_choreography(yaml.safe_load(f))
 
 
 def parse_choreography(data) -> List[DanceStep]:

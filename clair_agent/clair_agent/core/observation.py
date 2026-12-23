@@ -1,7 +1,7 @@
 # Copyright 2026 Technion Research and Development Foundation Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Observation: the input a Policy decides from."""
+"""Observation: what the Sensors report, the input of a StateEstimator."""
 
 from abc import ABC
 from dataclasses import dataclass, field

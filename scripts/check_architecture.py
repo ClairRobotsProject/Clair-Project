@@ -5,8 +5,9 @@
 """Design verification: keep the layers of the architecture apart.
 
 Rules (from docs/robot-agent-architecture.md):
-  * Core interfaces, Actions, Observations, Policies, Skills and the Driver families
-    are robot- and simulator-agnostic: they must not import ROS or Gazebo code.
+  * Core interfaces, States, StateEstimators, Planners, Policies, Actions, Observations,
+    Skills and the Driver families are robot- and simulator-agnostic: they must not
+    import ROS or Gazebo code.
   * Only a Driver (and the robot file that configures it) may touch ``cmd_vel``;
     a Policy must not contain transport or simulator command code.
 
@@ -23,7 +24,8 @@ FORBIDDEN_IMPORTS = ('rclpy', 'geometry_msgs', 'nav_msgs', 'sensor_msgs', 'std_s
                      'ros_gz_interfaces', 'ros_gz_bridge', 'launch', 'launch_ros',
                      'ament_index_python')
 # Packages that must stay free of ROS, and ROS-free files in other packages.
-PURE = ('core', 'actions', 'observations', 'policies', 'skills')
+PURE = ('core', 'states', 'state_estimators', 'planners', 'policies', 'actions',
+        'observations', 'skills')
 PURE_FILES = ('drivers/differential_drive.py', 'drivers/__init__.py',
               'sensors/__init__.py', 'sensors/clock.py', 'sensors/wall_clock.py')
 POLICY_FORBIDDEN_WORDS = ('cmd_vel', 'Twist', 'publish')

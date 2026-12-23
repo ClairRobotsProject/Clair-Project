@@ -29,9 +29,24 @@ classDiagram
         +stop()
     }
 
+    class StateEstimator {
+        <<interface>>
+        +estimate(observation: Observation) State
+    }
+
+    class Planner {
+        <<interface>>
+        +getPolicy(state: State, goal: State) Policy
+    }
+
     class Policy {
         <<interface>>
-        +getAction(observation: Observation) Action
+        +getAction(state: State) Action
+    }
+
+    class State {
+        <<abstract>>
+        +satisfies(goal: State) bool
     }
 
     class Driver {
@@ -61,10 +76,16 @@ classDiagram
 
     Agent "1" o-- "0..*" Skill : skills
     Agent "1" o-- "0..*" Sensor : sensors
-    Agent "1" o-- "1" Policy : active policy
+    Agent "1" o-- "1" StateEstimator : estimator
+    Agent "1" o-- "1" Planner : planner
+    Agent "1" --> "0..1" Policy : current policy
     Skill "1" o-- "1..*" Driver : drivers
 
-    Policy ..> Observation : consumes
+    StateEstimator ..> Observation : consumes
+    StateEstimator ..> State : produces
+    Planner ..> State : start and goal
+    Planner ..> Policy : produces
+    Policy ..> State : consumes
     Policy ..> Action : produces
     Skill ..> Action : executes
     Sensor ..> Observation : produces
@@ -86,10 +107,13 @@ The board also sketches several interchangeable Policy and Action implementation
 
 | Component | Responsibility | Example |
 | --- | --- | --- |
-| **Agent** | Coordinates sensing, policy evaluation, and skill execution. | A configured controller for one simulated robot. |
+| **Agent** | Coordinates sensing, state estimation, planning, and skill execution. | A configured controller for one simulated robot. |
 | **Sensor** | Acquires data and exposes it through an Observation. | An RGB camera. |
-| **Observation** | Carries the input used by a Policy. | An RGB image; the board gives 640 × 480 as an example. |
-| **Policy** | Chooses an Action from the available Observation. | A scripted dance policy for the MVP. |
+| **Observation** | Carries what the Sensors report. | An RGB image; the board gives 640 × 480 as an example. |
+| **State** | What is true about the problem now. A goal is a State too, as in PDDL. | How many dance moves are done. |
+| **StateEstimator** | Works out the State from the Observation. | Counting finished moves with the clock. |
+| **Planner** | Finds a Policy that leads from a State to the goal, at the start and whenever the Policy does not know the State. | A choreography, or a PDDL solver. |
+| **Policy** | Maps each State to an Action, or says that it does not know the State. | A scripted dance policy for the MVP. |
 | **Action** | Represents the requested behavior independently of transport details. | A proposed timed base movement or arm pose target. |
 | **Skill** | Executes a supported Action using the appropriate Driver or Drivers. | Base motion, reaching, or grasping. |
 | **Driver** | Translates execution requests into robot-specific commands. | A TurtleBot3 differential-drive adapter or an arm adapter. |
@@ -104,15 +128,23 @@ The following sequence makes the whiteboard's dependencies concrete. Polling, di
 sequenceDiagram
     participant A as Agent
     participant S as Sensor
+    participant E as StateEstimator
+    participant L as Planner
     participant P as Policy
     participant K as Skill
     participant D as Driver
     participant G as Robot in Gazebo
 
-    loop While the demonstration is running
+    loop Until the State satisfies the goal
         A->>S: Request latest observation
         S-->>A: Observation
-        A->>P: getAction(observation)
+        A->>E: estimate(observation)
+        E-->>A: State
+        opt First step, or the Policy does not know the State
+            A->>L: getPolicy(state, goal)
+            L-->>A: Policy
+        end
+        A->>P: getAction(state)
         P-->>A: Action
         A->>K: start(action), if the action is new
         K->>D: Send robot-specific execution request
@@ -123,7 +155,7 @@ sequenceDiagram
     end
 ```
 
-For a scripted demonstration, a Policy may ignore the Observation. Its interface can remain compatible with future policies that use sensor feedback.
+For a scripted demonstration, the Planner may return a fixed Policy. The same interface fits a Planner that searches, such as a PDDL solver.
 
 ## 4. MVP — TurtleBot3 dance in Gazebo
 
@@ -215,7 +247,7 @@ The target tolerance and required number of successful repeat runs should be agr
 - **Robot model:** Confirm whether the handwritten arm model is UR5e.
 - **Action contracts:** Define payloads, units, coordinate frames, and supported Action types for each Skill.
 - **Execution lifecycle:** Decided: `start` returns at once and `status` reports progress; `stop` cancels. How a failure's reason reaches the Policy is still open.
-- **Policy configuration:** Confirm whether an Agent holds exactly one active Policy or supports switching among several.
+- **Policy configuration:** Decided: an Agent follows one Policy at a time and asks the Planner for a new one when the Policy does not know the State.
 - **Skill and Driver ownership:** Confirm whether Drivers are owned by individual Skills or shared across them.
 - **Sensing:** Define how multiple Sensor outputs are combined and how missing or stale observations are handled.
 - **Runtime integration:** The side sketch appears to show ROS 2 between a VM and a Raspberry Pi. Confirm its intended role; it is not included in the minimum simulation scope above.

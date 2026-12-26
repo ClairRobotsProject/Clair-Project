@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Type
 
 from .action import Action
+from .error import ErrorCode, RunError
 from .observation import CompositeObservation
 from .planner import Planner
 from .policy import Policy
@@ -23,6 +24,7 @@ class RunReport:
     message: str = ''
     actions: List[Action] = field(default_factory=list)  # each new Action, in order
     steps: int = 0                                        # times the State was estimated
+    error: Optional[RunError] = None                      # why the run failed, if it did
 
     @property
     def ok(self) -> bool:
@@ -101,17 +103,22 @@ class Agent:
                     policy = self.planner.get_policy(state, goal)
                     action = None if policy is None else policy.get_action(state)
                 if action is None:
-                    report.status = ExecutionStatus.FAILED
-                    report.message = f'the planner found no way from {state} to {goal}'
-                    self.log.error(report.message)
+                    self._fail(report, RunError(
+                        ErrorCode.NO_PLAN,
+                        message=f'the planner found no way from {state} to {goal}',
+                        cause=('the planner returned no Policy' if policy is None else
+                               f'the new Policy has no Action for {state}'),
+                        hint='check that the goal can be reached from this State, and that '
+                             'the planner covers it'))
                     break
                 skill = self.robot.skill_for(action)
                 if skill is None:
                     accepted = ', '.join(t.__name__ for t in self.available_actions)
-                    report.status = ExecutionStatus.FAILED
-                    report.message = (
-                        f'{self.robot.name} has no skill for {action.name}; it can do: {accepted}')
-                    self.log.error(report.message)
+                    self._fail(report, RunError(
+                        ErrorCode.NO_SKILL,
+                        message=f'{self.robot.name} has no skill for {action.name}',
+                        cause=f"{action.name} is not in the robot's skill map",
+                        hint=f'add it to the map, or use one of: {accepted}'))
                     break
                 is_new = action is not current and action != current
                 if is_new:
@@ -130,9 +137,12 @@ class Agent:
                     if skill.status() is SkillStatus.FAILED:
                         raise RuntimeError(f'could not carry out {action}')
                 except Exception as exc:
-                    report.status = ExecutionStatus.FAILED
-                    report.message = f'{skill.name} failed: {exc}'
-                    self.log.error(report.message)
+                    drivers = ', '.join(type(d).__name__ for d in skill.drivers)
+                    self._fail(report, RunError(
+                        ErrorCode.SKILL_FAILED,
+                        message=f'{skill.name} failed',
+                        cause=str(exc) or type(exc).__name__,
+                        hint=f'check that the robot is on and connected (driver: {drivers})'))
                     break
                 pace()
             if self._cancel.is_set() and report.status is not ExecutionStatus.FAILED:
@@ -141,6 +151,12 @@ class Agent:
         finally:
             self.stop()
         return report
+
+    def _fail(self, report: RunReport, error: RunError) -> None:
+        report.status = ExecutionStatus.FAILED
+        report.error = error
+        report.message = f'{error.message}: {error.cause}'
+        self.log.error(f'run failed\n{error}')
 
     def _stop(self, skill: Skill) -> None:
         try:

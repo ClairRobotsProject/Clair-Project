@@ -11,8 +11,8 @@ import pytest
 from clair_agent.actions import (
     ArcAction, DriveAction, RotateAction, StopAction)
 from clair_agent.core import (
-    Action, Agent, CompositeObservation, ExecutionStatus, Planner, Policy, Robot, RobotFactory,
-    Skill, SkillStatus, State, StateEstimator)
+    Action, Agent, CompositeObservation, ErrorCode, ExecutionStatus, Planner, Policy, Robot,
+    RobotFactory, RunError, Skill, SkillStatus, State, StateEstimator)
 from clair_agent.drivers import DifferentialDriveDriver
 from clair_agent.observations import ClockObservation
 from clair_agent.planners import DancePlannerFactory
@@ -190,6 +190,7 @@ def test_dance_runs_every_step_through_the_driver_and_stops():
 
     assert report.ok
     assert report.message == 'goal reached after 3 actions'
+    assert report.error is None
     assert report.actions == [s.action for s in steps]
     assert dance.clock.t == pytest.approx(1.7)
     assert (0.1, 0.0) in dance.driver.commands and (0.0, 1.0) in dance.driver.commands
@@ -234,6 +235,7 @@ def test_cancel_stops_the_robot_and_skips_remaining_steps():
     report = dance.run(pace_then_cancel)
 
     assert report.status is ExecutionStatus.CANCELLED
+    assert report.error is None
     assert len(report.actions) == 1
     assert dance.clock.t < 2.0
     assert dance.driver.commands[-1] == (0.0, 0.0)
@@ -254,8 +256,12 @@ def test_action_without_a_skill_fails_and_stops():
     report = run_script([Wave()], fake_base(driver))
 
     assert report.status is ExecutionStatus.FAILED
-    assert 'fake base has no skill for Wave' in report.message
-    assert 'DriveAction, RotateAction, ArcAction, StopAction' in report.message
+    assert report.error == RunError(
+        ErrorCode.NO_SKILL,
+        message='fake base has no skill for Wave',
+        cause="Wave is not in the robot's skill map",
+        hint='add it to the map, or use one of: '
+             'DriveAction, RotateAction, ArcAction, StopAction')
     assert set(driver.commands) == {(0.0, 0.0)}  # only stops, one from each Skill
 
 
@@ -268,7 +274,31 @@ def test_driver_error_is_reported_as_failure():
 
     report = Dance([DanceStep(DriveAction(linear=0.1), 1.0)], driver=BrokenDriver()).run()
     assert report.status is ExecutionStatus.FAILED
-    assert 'link down' in report.message
+    assert report.message == 'drive_straight failed: link down'
+    assert report.error == RunError(
+        ErrorCode.SKILL_FAILED,
+        message='drive_straight failed',
+        cause='link down',
+        hint='check that the robot is on and connected (driver: BrokenDriver)')
+
+
+def test_an_error_without_a_text_still_names_its_cause():
+    class SilentDriver(FakeDriver):
+        def set_velocity(self, linear, angular):
+            if linear:
+                raise TimeoutError
+
+    report = Dance([DanceStep(DriveAction(linear=0.1), 1.0)], driver=SilentDriver()).run()
+    assert report.error.cause == 'TimeoutError'
+
+
+def test_an_error_prints_all_four_parts():
+    error = RunError(ErrorCode.SKILL_FAILED, 'grip failed', 'motor fault', 'check the cable')
+    assert str(error).split('\n') == [
+        '  code:    SKILL_FAILED',
+        '  message: grip failed',
+        '  cause:   motor fault',
+        '  hint:    check the cable']
 
 
 def test_a_driver_that_cannot_even_stop_is_reported_not_raised():
@@ -323,7 +353,8 @@ def test_a_skill_that_fails_while_running_ends_the_run():
     wave = WaveSkill(checks=2, outcome=SkillStatus.FAILED)
     report = run_script([Wave()] * 5, Robot('waver', {Wave: wave}))
     assert report.status is ExecutionStatus.FAILED
-    assert 'wave failed' in report.message and 'Wave' in report.message
+    assert report.error.code is ErrorCode.SKILL_FAILED
+    assert 'could not carry out Wave' in report.error.cause
     assert report.steps == 3
     assert wave.status() is SkillStatus.IDLE  # stopped
 
@@ -422,12 +453,17 @@ def test_the_robot_is_stopped_while_a_new_plan_is_made():
     assert report.actions == [DRIVE, DRIVE]  # started again, though it is the same Action
 
 
-@pytest.mark.parametrize('answer', [None, Table({})])
-def test_the_run_fails_when_the_planner_has_no_way_to_the_goal(answer):
+@pytest.mark.parametrize('answer, cause', [
+    (None, 'the planner returned no Policy'),
+    (Table({}), 'the new Policy has no Action for'),
+])
+def test_the_run_fails_when_the_planner_has_no_way_to_the_goal(answer, cause):
     planner = PlannerWith(Replay(AT_A), answer)
     report = Agent(fake_base(), planner).run(AT_B, lambda: None)
     assert report.status is ExecutionStatus.FAILED
-    assert 'found no way' in report.message
+    assert report.error.code is ErrorCode.NO_PLAN
+    assert 'found no way' in report.error.message
+    assert cause in report.error.cause
     assert len(planner.asked) == 1  # asked once, not forever
 
 

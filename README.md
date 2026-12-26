@@ -213,6 +213,8 @@ Decisions taken where the design document left a choice open:
 - The **Policy says when to plan again**: `Policy.get_action` returning `None` means it does
   not know the State. The Agent stops the robot and asks the Planner for a new Policy. If
   there is none, the run fails.
+- A **failed run says why**: `RunReport.error` holds a code, a message, the cause and a hint
+  (`core/error.py`), and the Agent logs all four.
 - The Agent hands the StateEstimator a `CompositeObservation` holding the latest reading of
   every Sensor by name; a Sensor with no data yet reads as `None`.
 - The TurtleBot3's clock Sensor follows **simulation time**, so the dance is the same at

@@ -3,6 +3,7 @@
 
 """Unit tests for the ROS-free core: State -> Policy -> Action -> Skill -> Driver."""
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -535,6 +536,23 @@ def test_default_dance_file_is_valid_and_within_burger_limits():
     for step in steps:
         assert abs(step.action.linear) <= 0.22
         assert abs(step.action.angular) <= 2.84
+
+
+@pytest.mark.parametrize('shape, sides', [('square', 4), ('triangle', 3)])
+def test_shape_files_have_equal_sides_and_end_where_they_start(shape, sides):
+    steps = load_choreography(DANCE_YAML.replace('dance.yaml', f'{shape}.yaml'))
+    x = y = yaw = 0.0
+    lengths = []
+    for step in steps:
+        length = step.action.linear * step.duration
+        x += length * math.cos(yaw)
+        y += length * math.sin(yaw)
+        yaw += step.action.angular * step.duration
+        if length:
+            lengths.append(length)
+    assert lengths == [pytest.approx(0.6)] * sides
+    assert (x, y) == pytest.approx((0.0, 0.0), abs=0.001)
+    assert yaw == pytest.approx(2 * math.pi, abs=0.001)
 
 
 def test_ros_free_layers_do_not_mention_ros():

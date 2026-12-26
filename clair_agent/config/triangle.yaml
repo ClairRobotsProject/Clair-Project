@@ -1,0 +1,12 @@
+# A triangle with three 0.6 m sides, driven by time only. The format is the one of dance.yaml.
+#
+#   side    0.15 m/s for 4 s      = 0.6 m
+#   corner  0.5236 rad/s for 4 s  = 120 degrees to the left, which leaves a 60 degree corner
+dance:
+  - {name: side 1,   linear:  0.15,   duration: 4.0}
+  - {name: corner 1, angular: 0.5236, duration: 4.0}
+  - {name: side 2,   linear:  0.15,   duration: 4.0}
+  - {name: corner 2, angular: 0.5236, duration: 4.0}
+  - {name: side 3,   linear:  0.15,   duration: 4.0}
+  - {name: corner 3, angular: 0.5236, duration: 4.0}
+  - {name: finish,   duration: 1.0}

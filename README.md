@@ -146,7 +146,8 @@ clair_agent/                the ROS 2 package (package.xml, setup.py)
 │   ├── observations/       what the Sensors report (plain data)
 │   ├── robots/             one factory per robot: its Driver, Sensors, and the Skill for each Action
 │   └── ros/                ROS plumbing: the node that runs an Agent, launch helpers
-├── config/                 dance.yaml (the choreography), gui.config (the Gazebo view)
+├── config/                 dance.yaml, square.yaml, triangle.yaml (choreographies),
+│                           gui.config (the Gazebo view)
 ├── launch/                 agent, turtlebot3_classic and turtlebot3_fortress launch files
 ├── worlds/                 the Gazebo Fortress world with the stand-in robot
 └── test/                   unit tests (no ROS needed, except test_ros_wiring.py)
@@ -231,6 +232,15 @@ dance:
   - {name: spin,         angular: 2.0, duration: 3.14}  # rad/s
   - {name: pause,        duration: 0.5, repeat: 2}
 ```
+
+Two shapes are ready to run, a square and a triangle with 0.6 m sides:
+
+```bash
+scripts/run_mvp.sh dance_file:=$PWD/clair_agent/config/square.yaml
+scripts/run_mvp.sh dance_file:=$PWD/clair_agent/config/triangle.yaml
+```
+
+They are driven by time only, so the robot can end a few centimetres from where it started.
 
 ## Tests
 

@@ -220,7 +220,8 @@ gripper started to close; until then the Policy keeps returning `GripAction(clos
 - If the hardware can tell when it is done, return `SUCCEEDED` or `FAILED` from `status`.
   This gripper cannot, so it stays `RUNNING` and the Policy decides when to move on.
 - If something goes wrong, raise an exception or return `FAILED`; the Agent reports the
-  Action as failed and stops the robot.
+  Action as failed and stops the robot. The exception's text is reported as the cause, so
+  say what went wrong.
 - A Skill talks to hardware only through its Drivers, so it needs no ROS.
 
 ## A Driver

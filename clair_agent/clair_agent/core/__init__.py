@@ -18,11 +18,13 @@ You subclass these; you should not need to edit them. Nothing here imports ROS.
     RobotFactory    creates a Robot: what depends on the hardware
     PlannerFactory  creates a Planner and its goal: what depends on the problem
     Agent           a Robot and a Planner, and the loop that runs them; no clock
+    RunError        why a run failed: code, message, cause and hint
 """
 
 from .action import Action
 from .agent import Agent, RunReport
 from .driver import Driver
+from .error import ErrorCode, RunError
 from .observation import CompositeObservation, Observation
 from .planner import Planner
 from .planner_factory import PlannerFactory
@@ -35,8 +37,8 @@ from .state import State
 from .state_estimator import StateEstimator
 
 __all__ = [
-    'Action', 'Agent', 'CompositeObservation', 'Driver', 'ExecutionResult',
+    'Action', 'Agent', 'CompositeObservation', 'Driver', 'ErrorCode', 'ExecutionResult',
     'ExecutionStatus', 'Observation', 'Planner', 'PlannerFactory', 'Policy', 'Robot',
-    'RobotFactory', 'RunReport', 'Sensor', 'Skill', 'SkillStatus', 'State',
+    'RobotFactory', 'RunError', 'RunReport', 'Sensor', 'Skill', 'SkillStatus', 'State',
     'StateEstimator',
 ]
